@@ -1,0 +1,157 @@
+import { test, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { Bridge } from '../scripts/bridge.js';
+
+const saved = {
+    game: globalThis.game,
+    ui: globalThis.ui,
+    Hooks: globalThis.Hooks,
+    foundry: globalThis.foundry,
+};
+let connections;
+let warnings;
+let errors;
+let state;
+
+class FakeConnection {
+    constructor(options) {
+        this.options = options;
+        this.open_ = false;
+        this.sent = [];
+        connections.push(this);
+    }
+    open() {
+        this.open_ = true;
+    }
+    close() {
+        this.open_ = false;
+    }
+    send(frame) {
+        this.sent.push(frame);
+        return true;
+    }
+}
+
+const live = () => connections.filter((c) => c.open_);
+
+beforeEach(() => {
+    connections = [];
+    warnings = [];
+    errors = [];
+    const dm = { id: 'dm', name: 'DM', isGM: true, active: true };
+    const sync = { id: 'sync', name: 'dnd-sync', isGM: true, active: false };
+    state = { me: dm, users: [dm, sync], token: 'secret', bridgeUser: 'dnd-sync' };
+    globalThis.game = {
+        get user() {
+            return state.me;
+        },
+        world: { id: 'w' },
+        users: {
+            get activeGM() {
+                return (
+                    state.users.find((u) => u.isGM && u.active && u.id === 'dm') ??
+                    state.users.find((u) => u.isGM && u.active) ??
+                    null
+                );
+            },
+            getName: (name) => state.users.find((u) => u.name === name),
+        },
+        settings: {
+            get: (_ns, key) =>
+                ({
+                    token: state.token,
+                    bridgeUser: state.bridgeUser,
+                    dndUrl: 'ws://dnd',
+                    allowList: ['JournalEntry'],
+                })[key],
+        },
+        i18n: { localize: (key) => key },
+    };
+    globalThis.ui = {
+        notifications: { warn: (m) => warnings.push(m), error: (m) => errors.push(m) },
+    };
+    globalThis.Hooks = { on: () => 1, off: () => {} };
+    globalThis.foundry = {
+        utils: {
+            randomID: () => 'r',
+            parseUuid: (uuid) => ({ primaryType: uuid.split('.')[0], embedded: [] }),
+        },
+    };
+});
+
+afterEach(() => {
+    Object.assign(globalThis, saved);
+});
+
+const makeBridge = () => new Bridge({ createConnection: (options) => new FakeConnection(options) });
+
+test('the chosen GM opens one connection; a second updateRole does not open another', () => {
+    const bridge = makeBridge();
+    bridge.updateRole();
+    bridge.updateRole();
+    assert.equal(live().length, 1);
+    assert.equal(connections[0].options.token, 'secret');
+    assert.equal(connections[0].options.url, 'ws://dnd');
+});
+
+test('hand-over: when the bridge user comes online the DM client closes its socket', () => {
+    const bridge = makeBridge();
+    bridge.updateRole();
+    assert.equal(live().length, 1);
+    state.users[1].active = true;
+    bridge.updateRole();
+    assert.equal(live().length, 0);
+});
+
+test('a client that is not the runner never connects', () => {
+    state.users[1].active = true;
+    makeBridge().updateRole();
+    assert.equal(connections.length, 0);
+});
+
+test('restart closes the old connection before opening a new one', () => {
+    const bridge = makeBridge();
+    bridge.updateRole();
+    const first = connections[0];
+    let openWhileOld = false;
+    const originalOpen = FakeConnection.prototype.open;
+    FakeConnection.prototype.open = function () {
+        openWhileOld = first.open_;
+        originalOpen.call(this);
+    };
+    bridge.restart();
+    FakeConnection.prototype.open = originalOpen;
+    assert.equal(openWhileOld, false);
+    assert.equal(live().length, 1);
+});
+
+test('an op frame is answered through the connection', async () => {
+    const bridge = makeBridge();
+    bridge.updateRole();
+    const connection = connections[0];
+    connection.options.onFrame({ type: 'op', id: 'o1', op: 'get', args: { uuid: 'Actor.x' } });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(connection.sent, [
+        { type: 'result', id: 'o1', ok: false, error: 'type not allowed: Actor' },
+    ]);
+});
+
+test('an outage warns GMs once until the next welcome', () => {
+    const bridge = makeBridge();
+    bridge.updateRole();
+    const { onLost, onWelcome } = connections[0].options;
+    onLost();
+    onLost();
+    assert.deepEqual(warnings, ['foundry-dnd-bridge.notConnected']);
+    onWelcome({});
+    onLost();
+    assert.equal(warnings.length, 2);
+});
+
+test('a refusal shows the matching error and the token is in no notification', () => {
+    const bridge = makeBridge();
+    bridge.updateRole();
+    connections[0].options.onFatal(4401);
+    assert.deepEqual(errors, ['foundry-dnd-bridge.refused.4401']);
+    assert.ok(![...warnings, ...errors].some((m) => m.includes('secret')));
+});

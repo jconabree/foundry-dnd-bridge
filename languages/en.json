@@ -6,5 +6,9 @@
   "foundry-dnd-bridge.settings.bridgeUser.name": "Bridge user",
   "foundry-dnd-bridge.settings.bridgeUser.hint": "Name of the GM user that runs the bridge whenever it is online (e.g. dnd-sync). When it is offline or empty, the active GM runs it.",
   "foundry-dnd-bridge.settings.allowList.name": "Allowed document types",
-  "foundry-dnd-bridge.settings.allowList.hint": "Document types dnd may read, write and watch."
+  "foundry-dnd-bridge.settings.allowList.hint": "Document types dnd may read, write and watch.",
+  "foundry-dnd-bridge.notConnected": "dnd: not connected. Retrying in the background.",
+  "foundry-dnd-bridge.refused.4401": "dnd refused the sync token. Create a new token on the campaign's Foundry tab in dnd and set it in this browser's module settings.",
+  "foundry-dnd-bridge.refused.4409": "dnd: this world is not the one linked to the token's campaign.",
+  "foundry-dnd-bridge.refused.4426": "dnd does not support this Foundry version for sync."
 }
