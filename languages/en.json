@@ -1,1 +1,10 @@
-{}
+{
+  "foundry-dnd-bridge.settings.dndUrl.name": "dnd sync address",
+  "foundry-dnd-bridge.settings.dndUrl.hint": "The WebSocket address of dnd's Foundry sync. Stored in this browser only.",
+  "foundry-dnd-bridge.settings.token.name": "dnd sync token",
+  "foundry-dnd-bridge.settings.token.hint": "Stored in this browser only. Anyone using this browser profile can sync with dnd.",
+  "foundry-dnd-bridge.settings.bridgeUser.name": "Bridge user",
+  "foundry-dnd-bridge.settings.bridgeUser.hint": "Name of the GM user that runs the bridge whenever it is online (e.g. dnd-sync). When it is offline or empty, the active GM runs it.",
+  "foundry-dnd-bridge.settings.allowList.name": "Allowed document types",
+  "foundry-dnd-bridge.settings.allowList.hint": "Document types dnd may read, write and watch."
+}
