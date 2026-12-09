@@ -1,0 +1,165 @@
+import { documentTypesOf, firstDisallowed } from './allow-list.js';
+
+class OpError extends Error {}
+
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const isString = (value) => typeof value === 'string' && value.length > 0;
+
+function requireArgs(args, shape) {
+    if (!isObject(args)) throw new OpError('args must be an object');
+    for (const [key, check] of Object.entries(shape)) {
+        const optional = key.endsWith('?');
+        const name = optional ? key.slice(0, -1) : key;
+        if (optional && args[name] === undefined) continue;
+        if (!check(args[name])) throw new OpError(`bad argument: ${name}`);
+    }
+    return args;
+}
+
+function requireAllowed(types, allowList) {
+    const denied = firstDisallowed(types, allowList);
+    if (denied) throw new OpError(`type not allowed: ${denied}`);
+}
+
+async function resolveAllowed(uuid, allowList) {
+    const types = documentTypesOf(uuid);
+    if (!types) throw new OpError('only world documents are allowed');
+    requireAllowed(types, allowList);
+    return foundry.utils.fromUuid(uuid);
+}
+
+async function resolveExisting(uuid, allowList) {
+    const doc = await resolveAllowed(uuid, allowList);
+    if (!doc) throw new OpError(`not found: ${uuid}`);
+    return doc;
+}
+
+function worldCollection(documentName, allowList) {
+    requireAllowed([documentName], allowList);
+    const collection = game.collections.get(documentName);
+    if (!collection) throw new OpError(`not a world document type: ${documentName}`);
+    return collection;
+}
+
+function decodeBase64(base64) {
+    return Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+}
+
+function requireWorldPath(path) {
+    const prefix = `worlds/${game.world.id}/`;
+    if (!`${path}/`.startsWith(prefix) || path.split('/').includes('..')) {
+        throw new OpError(`uploads must stay under ${prefix}`);
+    }
+}
+
+async function ensureDirectory(filePicker, path) {
+    try {
+        await filePicker.createDirectory('data', path);
+    } catch {
+        // Already exists; the upload below reports any real problem.
+    }
+}
+
+const OPS = {
+    async get(args, { allowList }) {
+        const { uuid } = requireArgs(args, { uuid: isString });
+        const doc = await resolveAllowed(uuid, allowList);
+        return doc ? doc.toObject() : null;
+    },
+
+    async list(args, { allowList }) {
+        const { documentName, folder, modifiedSince } = requireArgs(args, {
+            documentName: isString,
+            'folder?': isString,
+            'modifiedSince?': (value) => isString(value) && !Number.isNaN(Date.parse(value)),
+        });
+        const since = modifiedSince ? Date.parse(modifiedSince) : null;
+        return [...worldCollection(documentName, allowList)]
+            .filter((doc) => !folder || doc.folder?.uuid === folder)
+            .filter((doc) => since === null || (doc._stats?.modifiedTime ?? 0) > since)
+            .map((doc) => doc.toObject());
+    },
+
+    async create(args, { allowList, opId }) {
+        const { documentName, data, parent } = requireArgs(args, {
+            documentName: isString,
+            data: isObject,
+            'parent?': isString,
+        });
+        requireAllowed([documentName], allowList);
+        const options = { dndOp: opId };
+        if (parent) {
+            const parentDoc = await resolveExisting(parent, allowList);
+            const [created] = await parentDoc.createEmbeddedDocuments(
+                documentName,
+                [data],
+                options,
+            );
+            return created.toObject();
+        }
+        const documentClass = CONFIG[documentName]?.documentClass;
+        if (!documentClass) throw new OpError(`unknown document type: ${documentName}`);
+        const created = await documentClass.create(data, options);
+        return created.toObject();
+    },
+
+    async update(args, { allowList, opId }) {
+        const { uuid, data } = requireArgs(args, { uuid: isString, data: isObject });
+        const doc = await resolveExisting(uuid, allowList);
+        const updated = await doc.update(data, { dndOp: opId });
+        return (updated ?? doc).toObject();
+    },
+
+    async delete(args, { allowList, opId }) {
+        const { uuid } = requireArgs(args, { uuid: isString });
+        const doc = await resolveExisting(uuid, allowList);
+        await doc.delete({ dndOp: opId });
+        return { uuid };
+    },
+
+    async upload(args) {
+        const { path, name, mime, base64 } = requireArgs(args, {
+            path: isString,
+            name: (value) => isString(value) && !value.includes('/'),
+            mime: isString,
+            base64: (value) => typeof value === 'string',
+        });
+        if (!game.user.can('FILES_UPLOAD')) {
+            throw new OpError('this user lacks the FILES_UPLOAD permission ("Upload New Files")');
+        }
+        requireWorldPath(path);
+        const filePicker = foundry.applications.apps.FilePicker.implementation;
+        await ensureDirectory(filePicker, path);
+        const file = new File([decodeBase64(base64)], name, { type: mime });
+        const result = await filePicker.upload('data', path, file, {}, { notify: false });
+        if (!result?.path) throw new OpError(`upload failed: ${path}/${name}`);
+        return { path: result.path };
+    },
+
+    async info(_args, { info }) {
+        return info();
+    },
+};
+
+/**
+ * Answers one `op` frame from dnd. Never throws: every failure becomes an error result.
+ * @param {{id: string, op: string, args: unknown}} frame The op frame (untrusted).
+ * @param {{allowList: string[], info?: () => object}} context The allow-list and hello info.
+ * @returns {Promise<object>} The result frame.
+ */
+export async function handleOp(frame, { allowList, info }) {
+    const { id } = frame;
+    try {
+        const run = Object.hasOwn(OPS, frame.op) ? OPS[frame.op] : null;
+        if (!run) throw new OpError(`unknown op: ${String(frame.op)}`);
+        const data = await run(frame.args, { allowList, info, opId: id });
+        return { type: 'result', id, ok: true, data };
+    } catch (error) {
+        return {
+            type: 'result',
+            id,
+            ok: false,
+            error: error instanceof Error ? error.message : String(error),
+        };
+    }
+}
