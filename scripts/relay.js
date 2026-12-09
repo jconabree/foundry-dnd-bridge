@@ -73,10 +73,11 @@ export class Relay {
 
     #enqueue(frame) {
         this.#queue.push(frame);
-        if (this.#queue.length > MAX_QUEUED) {
-            this.#queue.shift();
-            logger.warn('Dropped the oldest queued event for dnd; it catches up on reconnect');
-        }
+        if (this.#queue.length <= MAX_QUEUED) return;
+        const oldest = this.#queue.findIndex((queued) => queued.event !== 'delete');
+        if (oldest === -1) return;
+        this.#queue.splice(oldest, 1);
+        logger.warn('Dropped the oldest queued change for dnd; it catches up on reconnect');
     }
 
     #flush() {

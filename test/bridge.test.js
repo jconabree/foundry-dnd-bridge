@@ -83,7 +83,8 @@ afterEach(() => {
     Object.assign(globalThis, saved);
 });
 
-const makeBridge = () => new Bridge({ createConnection: (options) => new FakeConnection(options) });
+const makeBridge = () =>
+    new Bridge({ createConnection: (options) => new FakeConnection(options), locks: null });
 
 test('the chosen GM opens one connection; a second updateRole does not open another', () => {
     const bridge = makeBridge();
@@ -154,4 +155,45 @@ test('a refusal shows the matching error and the token is in no notification', (
     connections[0].options.onFatal(4401);
     assert.deepEqual(errors, ['foundry-dnd-bridge.refused.4401']);
     assert.ok(![...warnings, ...errors].some((m) => m.includes('secret')));
+});
+
+test('superseded by dnd: no toast, and no reconnect until the role changes', () => {
+    const bridge = makeBridge();
+    bridge.updateRole();
+    connections[0].options.onSuperseded();
+    bridge.updateRole();
+    assert.equal(connections.length, 1);
+    assert.deepEqual([...warnings, ...errors], []);
+    state.users[1].active = true;
+    bridge.updateRole();
+    state.users[1].active = false;
+    bridge.updateRole();
+    assert.equal(connections.length, 2);
+});
+
+test('with Web Locks, only the tab holding the world lock connects, and it releases on stop', async () => {
+    let release;
+    const requests = [];
+    const locks = {
+        request: (name, options, callback) => {
+            requests.push(name);
+            return new Promise((resolve) => {
+                release = resolve;
+                if (requests.length === 1) callback().then(resolve);
+            });
+        },
+    };
+    const bridge = new Bridge({
+        createConnection: (options) => new FakeConnection(options),
+        locks,
+    });
+    bridge.updateRole();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(requests, ['foundry-dnd-bridge:w']);
+    assert.equal(live().length, 1);
+    state.users[1].active = true;
+    bridge.updateRole();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(live().length, 0);
+    assert.equal(typeof release, 'function');
 });

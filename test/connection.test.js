@@ -187,3 +187,48 @@ test('send returns false while not connected', () => {
     const { connection } = connect();
     assert.equal(connection.send({ type: 'event' }), false);
 });
+
+test('close code 4410 (superseded) stops retrying quietly and reports it', () => {
+    const superseded = [];
+    const { events, socket } = connect({ onSuperseded: () => superseded.push(true) });
+    socket.serverOpen();
+    socket.serverClose(4410);
+    mock.timers.tick(120_000);
+    assert.equal(FakeSocket.instances.length, 1);
+    assert.deepEqual(events.fatal, []);
+    assert.equal(events.lost, 0);
+    assert.equal(superseded.length, 1);
+});
+
+test('three unanswered pings close the socket and reconnect', () => {
+    const { events, socket } = connect();
+    socket.serverOpen();
+    socket.serverSend({ type: 'welcome', since: {} });
+    mock.timers.tick(90_000);
+    assert.equal(socket.closedWith, null);
+    mock.timers.tick(30_000);
+    assert.equal(socket.closedWith, 4000);
+    assert.equal(events.lost, 1);
+    mock.timers.tick(1000);
+    assert.equal(FakeSocket.instances.length, 2);
+});
+
+test('a pong keeps the socket open', () => {
+    const { socket } = connect();
+    socket.serverOpen();
+    for (let i = 0; i < 6; i++) {
+        mock.timers.tick(30_000);
+        socket.serverSend({ type: 'pong' });
+    }
+    assert.equal(socket.closedWith, null);
+});
+
+test('a WebSocket constructor failure counts as lost', () => {
+    globalThis.WebSocket = class {
+        constructor() {
+            throw new Error('bad url');
+        }
+    };
+    const { events } = connect();
+    assert.equal(events.lost, 1);
+});

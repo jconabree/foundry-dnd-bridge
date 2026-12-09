@@ -1,3 +1,4 @@
+import logger from './logger.js';
 import { documentTypesOf, firstDisallowed } from './allow-list.js';
 
 class OpError extends Error {}
@@ -45,11 +46,37 @@ function decodeBase64(base64) {
     return Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
 }
 
-function requireWorldPath(path) {
-    const prefix = `worlds/${game.world.id}/`;
-    if (!`${path}/`.startsWith(prefix) || path.split('/').includes('..')) {
-        throw new OpError(`uploads must stay under ${prefix}`);
+const IMAGE_TYPES = Object.freeze({
+    jpg: 'image/jpeg',
+    jpeg: 'image/jpeg',
+    png: 'image/png',
+    webp: 'image/webp',
+    gif: 'image/gif',
+    avif: 'image/avif',
+});
+const SAFE_NAME = /^[A-Za-z0-9][\w.-]*$/;
+const SAFE_SEGMENT = /^[\w-]+$/;
+
+function requireUploadTarget(path, name, mime) {
+    const root = `worlds/${game.world.id}/dnd`;
+    const below =
+        path === root
+            ? []
+            : path.startsWith(`${root}/`)
+              ? path.slice(root.length + 1).split('/')
+              : null;
+    if (!below || !below.every((segment) => SAFE_SEGMENT.test(segment))) {
+        throw new OpError(`uploads must stay under ${root}/`);
     }
+    const extension = name.split('.').at(-1).toLowerCase();
+    if (!SAFE_NAME.test(name) || IMAGE_TYPES[extension] !== mime) {
+        throw new OpError(`only JPEG, PNG, WebP, GIF or AVIF images with a matching name: ${name}`);
+    }
+}
+
+function requireCreated(doc) {
+    if (!doc) throw new OpError('creation was cancelled');
+    return doc;
 }
 
 async function ensureDirectory(filePicker, path) {
@@ -76,7 +103,7 @@ const OPS = {
         const since = modifiedSince ? Date.parse(modifiedSince) : null;
         return [...worldCollection(documentName, allowList)]
             .filter((doc) => !folder || doc.folder?.uuid === folder)
-            .filter((doc) => since === null || (doc._stats?.modifiedTime ?? 0) > since)
+            .filter((doc) => since === null || (doc._stats?.modifiedTime ?? 0) >= since)
             .map((doc) => doc.toObject());
     },
 
@@ -95,12 +122,12 @@ const OPS = {
                 [data],
                 options,
             );
-            return created.toObject();
+            return requireCreated(created).toObject();
         }
         const documentClass = CONFIG[documentName]?.documentClass;
         if (!documentClass) throw new OpError(`unknown document type: ${documentName}`);
         const created = await documentClass.create(data, options);
-        return created.toObject();
+        return requireCreated(created).toObject();
     },
 
     async update(args, { allowList, opId }) {
@@ -120,14 +147,14 @@ const OPS = {
     async upload(args) {
         const { path, name, mime, base64 } = requireArgs(args, {
             path: isString,
-            name: (value) => isString(value) && !value.includes('/'),
+            name: isString,
             mime: isString,
             base64: (value) => typeof value === 'string',
         });
         if (!game.user.can('FILES_UPLOAD')) {
             throw new OpError('this user lacks the FILES_UPLOAD permission ("Upload New Files")');
         }
-        requireWorldPath(path);
+        requireUploadTarget(path, name, mime);
         const filePicker = foundry.applications.apps.FilePicker.implementation;
         await ensureDirectory(filePicker, path);
         const file = new File([decodeBase64(base64)], name, { type: mime });
@@ -145,10 +172,15 @@ const OPS = {
  * Answers one `op` frame from dnd. Never throws: every failure becomes an error result.
  * @param {{id: string, op: string, args: unknown}} frame The op frame (untrusted).
  * @param {{allowList: string[], info?: () => object}} context The allow-list and hello info.
- * @returns {Promise<object>} The result frame.
+ * An op without a string id is dropped unanswered: its writes could not be told apart from a person's.
+ * @returns {Promise<object | null>} The result frame, or null for an op without an id.
  */
 export async function handleOp(frame, { allowList, info }) {
     const { id } = frame;
+    if (!isString(id)) {
+        logger.warn('Ignored an op from dnd without an id');
+        return null;
+    }
     try {
         const run = Object.hasOwn(OPS, frame.op) ? OPS[frame.op] : null;
         if (!run) throw new OpError(`unknown op: ${String(frame.op)}`);

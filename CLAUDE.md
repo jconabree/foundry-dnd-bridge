@@ -18,9 +18,9 @@ No build step; edit files in place.
 - `scripts/constants.js`: module id, setting keys, default dnd URL and allow-list, close codes.
 - `scripts/settings.js`: `registerSettings()` (`dndUrl` and `token` client scope, `bridgeUser` and `allowList` world scope) and `getSetting()`.
 - `scripts/role.js`: `bridgeRunnerId()` / `shouldRunBridge()`: the bridge user while online and a GM, else `game.users.activeGM`; needs a token.
-- `scripts/bridge.js`: `Bridge` opens or closes the connection per role and wires ops and the relay.
-- `scripts/connection.js`: `Connection`: hello, ping every 30 s, backoff 1-60 s, stops on 4401/4409/4426. Never logs frames (hello holds the token).
-- `scripts/operations.js`: `handleOp()` answers dnd's ops; validates args, the allow-list (`scripts/allow-list.js`), world-only uuids and the upload path; writes pass `{dndOp: <op id>}`.
+- `scripts/bridge.js`: `Bridge` opens or closes the connection per role (behind a Web Lock per world, so one tab per browser profile) and wires ops and the relay.
+- `scripts/connection.js`: `Connection`: hello, ping every 30 s, backoff 1-60 s, stops on 4401/4409/4426 (with an error) and 4410 (superseded, quietly); drops a socket that answers none of three pings. Never logs frames (hello holds the token).
+- `scripts/operations.js`: `handleOp()` answers dnd's ops; validates args, the allow-list (`scripts/allow-list.js`), world-only uuids and uploads (images only, under `worlds/<world>/dnd/`); ops without a string id are dropped; writes pass `{dndOp: <op id>}`.
 - `scripts/relay.js`: `Relay` turns `create/update/delete<Type>` hooks of allowed types into event frames, queued until `welcome`.
 - `scripts/info.js`: the hello `info`.
 - `scripts/guard.js`: `guard()` wraps hook handlers so none throws into Foundry.
@@ -29,7 +29,7 @@ No build step; edit files in place.
 - `.github/workflows/main.yml`: release workflow (runs on published release only).
 
 ## Gotchas
-- Each client decides alone whether it runs the bridge, so during an active-GM hand-over two clients can be connected for a moment; dnd keeps one session per world and closes the older socket.
+- Each client decides alone whether it runs the bridge, so during an active-GM hand-over (or with the same GM in two browsers) two clients can connect; dnd keeps one session per world and closes the older socket with 4410, which stops that client until its role changes.
 - Client-scoped settings live in the browser's `localStorage` as `foundry-dnd-bridge.<key>` (JSON-encoded); dnd's headless client writes them there before the world loads.
 
 ## Protocol

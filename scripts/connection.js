@@ -1,16 +1,19 @@
 import logger from './logger.js';
-import { CLOSE_CODES } from './constants.js';
+import { CLOSE_CODES, SUPERSEDED_CODE } from './constants.js';
 
 const PING_INTERVAL_MS = 30_000;
 const FIRST_RETRY_MS = 1_000;
 const MAX_RETRY_MS = 60_000;
 const NORMAL_CLOSE = 1000;
+const SILENT_CLOSE = 4000;
+const MAX_MISSED_PINGS = 3;
 const FATAL_CODES = new Set(Object.values(CLOSE_CODES));
 const PASSED_ON = new Set(['op', 'ack']);
 
 /**
  * One WebSocket to dnd: sends hello on open, answers pings, pings every 30 s and reconnects
- * with backoff until closed or refused (4401/4409/4426). Never logs frames: hello holds the token.
+ * with backoff until closed, refused (4401/4409/4426) or superseded (4410). A socket that answers none
+ * of three pings is dropped and reopened. Never logs frames: hello holds the token.
  */
 export class Connection {
     #url;
@@ -22,6 +25,7 @@ export class Connection {
     #pingTimer = null;
     #retryTimer = null;
     #retryMs = FIRST_RETRY_MS;
+    #missedPings = 0;
     #stopped = false;
 
     /**
@@ -34,13 +38,24 @@ export class Connection {
      * @param {(since: object) => void} options.onWelcome Called with dnd's cursors after hello.
      * @param {(code: number) => void} options.onFatal Called once when dnd refuses the connection.
      * @param {() => void} options.onLost Called each time the socket closes and a retry is scheduled.
+     * @param {() => void} [options.onSuperseded] Called when dnd closes this socket for a newer client.
      */
-    constructor({ url, token, world, info, onFrame, onWelcome, onFatal, onLost }) {
+    constructor({
+        url,
+        token,
+        world,
+        info,
+        onFrame,
+        onWelcome,
+        onFatal,
+        onLost,
+        onSuperseded = () => {},
+    }) {
         this.#url = url;
         this.#token = token;
         this.#world = world;
         this.#info = info;
-        this.#handlers = { onFrame, onWelcome, onFatal, onLost };
+        this.#handlers = { onFrame, onWelcome, onFatal, onLost, onSuperseded };
     }
 
     open() {
@@ -72,6 +87,7 @@ export class Connection {
             socket = new WebSocket(this.#url);
         } catch (error) {
             logger.error('Could not open the dnd connection', error);
+            this.#handlers.onLost();
             this.#scheduleRetry();
             return;
         }
@@ -91,10 +107,26 @@ export class Connection {
                 info: this.#info(),
             }),
         );
-        this.#pingTimer = setInterval(() => this.send({ type: 'ping' }), PING_INTERVAL_MS);
+        this.#missedPings = 0;
+        this.#pingTimer = setInterval(() => this.#ping(socket), PING_INTERVAL_MS);
+    }
+
+    #ping(socket) {
+        if (this.#missedPings >= MAX_MISSED_PINGS) {
+            logger.warn('dnd stopped answering; reconnecting');
+            this.#stopPing();
+            this.#socket = null;
+            socket.close(SILENT_CLOSE);
+            this.#handlers.onLost();
+            this.#scheduleRetry();
+            return;
+        }
+        this.#missedPings++;
+        this.send({ type: 'ping' });
     }
 
     #onMessage(text) {
+        this.#missedPings = 0;
         let frame;
         try {
             frame = JSON.parse(text);
@@ -128,6 +160,11 @@ export class Connection {
         this.#stopPing();
         this.#socket = null;
         if (this.#stopped) return;
+        if (code === SUPERSEDED_CODE) {
+            this.#stopped = true;
+            this.#handlers.onSuperseded();
+            return;
+        }
         if (FATAL_CODES.has(code)) {
             this.#stopped = true;
             this.#handlers.onFatal(code);

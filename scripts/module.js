@@ -16,3 +16,7 @@ Hooks.on(
     'userConnected',
     guard(() => bridge.updateRole()),
 );
+Hooks.on(
+    'updateUser',
+    guard(() => bridge.updateRole()),
+);

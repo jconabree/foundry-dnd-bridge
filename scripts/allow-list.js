@@ -5,7 +5,7 @@
  */
 export function documentTypesOf(uuid) {
     const parsed = foundry.utils.parseUuid(uuid);
-    if (!parsed || parsed.collection === 'pack' || uuid.startsWith('Compendium.')) return null;
+    if (!parsed || uuid.startsWith('Compendium.')) return null;
     const embeddedTypes = (parsed.embedded ?? []).filter((_, index) => index % 2 === 0);
     return [parsed.primaryType ?? parsed.documentType, ...embeddedTypes];
 }

@@ -130,3 +130,15 @@ test('stop removes the hooks and drops the queue', () => {
     relay.stop();
     assert.equal(hooks.size, 0);
 });
+
+test('queue overflow drops the oldest update, never a delete', () => {
+    const relay = new Relay({ send: (frame) => (sent.push(frame), true) });
+    relay.start(['JournalEntry']);
+    hooks.get('deleteJournalEntry')(doc('JournalEntry', 'gone'), {}, 'dm');
+    for (let i = 0; i < 1000; i++)
+        hooks.get('updateJournalEntry')(doc('JournalEntry', `u${i}`), {}, {}, 'dm');
+    relay.welcome();
+    assert.equal(sent.length, 1000);
+    assert.equal(sent[0].event, 'delete');
+    assert.equal(sent[1].uuid, 'JournalEntry.u1');
+});
