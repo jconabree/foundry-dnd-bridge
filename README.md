@@ -12,7 +12,7 @@ The module is generic. dnd asks it to read, create, update or delete documents o
 - A dnd campaign with a Foundry sync token (campaign → Foundry tab, DM only).
 
 ## Settings
-- **dnd sync address** (this browser only): dnd's sync WebSocket, `wss://dnd.example.com/api/foundry/sync` by default.
+- **dnd sync address** (this browser only): dnd's sync WebSocket, e.g. `wss://dnd.example.com/api/foundry/sync`. Empty by default; the bridge stays off until it is set.
 - **dnd sync token** (this browser only): the token from dnd's Foundry tab. It is stored in this browser's settings, never in the world, because world settings reach every player's client. Anyone using this browser profile can sync with dnd.
 - **Bridge user** (world, GM): the name of the GM user that runs the bridge whenever it is online, e.g. `dnd-sync`. When it is offline or empty, the active GM runs it, as long as that browser has a token.
 - **Allowed document types** (world, not shown in the form): `JournalEntry`, `JournalEntryPage`, `Folder`. dnd can touch nothing else.

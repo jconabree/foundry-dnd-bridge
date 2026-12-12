@@ -5,7 +5,7 @@ export const SETTINGS = Object.freeze({
     ALLOW_LIST: 'allowList',
     BRIDGE_USER: 'bridgeUser',
 });
-export const DEFAULT_DND_URL = 'wss://dnd.example.com/api/foundry/sync';
+export const DEFAULT_DND_URL = '';
 export const DEFAULT_ALLOW_LIST = Object.freeze(['JournalEntry', 'JournalEntryPage', 'Folder']);
 export const CLOSE_CODES = Object.freeze({
     BAD_TOKEN: 4401,

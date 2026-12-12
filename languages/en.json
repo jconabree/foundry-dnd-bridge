@@ -1,6 +1,6 @@
 {
   "foundry-dnd-bridge.settings.dndUrl.name": "dnd sync address",
-  "foundry-dnd-bridge.settings.dndUrl.hint": "The WebSocket address of dnd's Foundry sync. Stored in this browser only.",
+  "foundry-dnd-bridge.settings.dndUrl.hint": "The WebSocket address of dnd's Foundry sync, e.g. wss://dnd.example.com/api/foundry/sync. Stored in this browser only; the bridge stays off until it is set.",
   "foundry-dnd-bridge.settings.token.name": "dnd sync token",
   "foundry-dnd-bridge.settings.token.hint": "Stored in this browser only. Anyone using this browser profile can sync with dnd.",
   "foundry-dnd-bridge.settings.bridgeUser.name": "Bridge user",

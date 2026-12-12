@@ -17,7 +17,7 @@ No build step; edit files in place.
 - `scripts/module.js`: entry (`esmodules`). Registers settings on `init`; on `ready` and `userConnected` asks the bridge whether this client should run it; any setting change restarts it.
 - `scripts/constants.js`: module id, setting keys, default dnd URL and allow-list, close codes.
 - `scripts/settings.js`: `registerSettings()` (`dndUrl` and `token` client scope, `bridgeUser` and `allowList` world scope) and `getSetting()`.
-- `scripts/role.js`: `bridgeRunnerId()` / `shouldRunBridge()`: the bridge user while online and a GM, else `game.users.activeGM`; needs a token.
+- `scripts/role.js`: `bridgeRunnerId()` / `shouldRunBridge()`: the bridge user while online and a GM, else `game.users.activeGM`; needs a token and a dnd address.
 - `scripts/bridge.js`: `Bridge` opens or closes the connection per role (behind a Web Lock per world, so one tab per browser profile) and wires ops and the relay.
 - `scripts/connection.js`: `Connection`: hello, ping every 30 s, backoff 1-60 s, stops on 4401/4409/4426 (with an error) and 4410 (superseded, quietly); drops a socket that answers none of three pings. Never logs frames (hello holds the token).
 - `scripts/operations.js`: `handleOp()` answers dnd's ops; validates args, the allow-list (`scripts/allow-list.js`), world-only uuids and uploads (images only, under `worlds/<world>/dnd/`); ops without a string id are dropped; writes pass `{dndOp: <op id>}`.
@@ -33,7 +33,7 @@ No build step; edit files in place.
 - Client-scoped settings live in the browser's `localStorage` as `foundry-dnd-bridge.<key>` (JSON-encoded); dnd's headless client writes them there before the world loads.
 
 ## Protocol
-The wire protocol (frames, ops, close codes 4401/4409/4426) is defined in the dnd Foundry sync plan, section "Bridge protocol". Change it only together with dnd.
+The wire protocol (frames, ops, close codes 4401/4409/4426) is defined in dnd's Foundry sync plan, section "Bridge protocol". Change it only together with dnd.
 
 ## Verification checklist
 Static (run and paste real output):

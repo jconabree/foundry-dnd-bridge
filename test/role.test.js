@@ -7,11 +7,18 @@ const dm = user('dm', 'DM');
 const sync = user('sync', 'dnd-sync');
 const player = user('p1', 'Player', { isGM: false });
 
-const fakeGame = ({ me, users, activeGM, bridgeUser = '', token = 'secret' }) => ({
+const fakeGame = ({
+    me,
+    users,
+    activeGM,
+    bridgeUser = '',
+    token = 'secret',
+    dndUrl = 'wss://dnd.example.com/api/foundry/sync',
+}) => ({
     user: me,
     users: { activeGM, getName: (name) => users.find((u) => u.name === name) },
     settings: {
-        get: (_namespace, key) => ({ bridgeUser, token })[key],
+        get: (_namespace, key) => ({ bridgeUser, token, dndUrl })[key],
     },
 });
 
@@ -57,4 +64,11 @@ test('shouldRunBridge: only the chosen GM with a token', () => {
         false,
     );
     assert.equal(shouldRunBridge(fakeGame({ me: player, users: [player], activeGM: null })), false);
+});
+
+test('shouldRunBridge: no dnd address set means no bridge', () => {
+    assert.equal(
+        shouldRunBridge(fakeGame({ me: dm, users: [dm], activeGM: dm, dndUrl: '' })),
+        false,
+    );
 });

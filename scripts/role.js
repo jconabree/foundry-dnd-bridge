@@ -20,6 +20,6 @@ export function bridgeRunnerId(game, bridgeUserName) {
  */
 export function shouldRunBridge(game) {
     const setting = (key) => game.settings.get(MODULE_ID, key);
-    if (!game.user?.isGM || !setting(SETTINGS.TOKEN)) return false;
+    if (!game.user?.isGM || !setting(SETTINGS.TOKEN) || !setting(SETTINGS.DND_URL)) return false;
     return bridgeRunnerId(game, setting(SETTINGS.BRIDGE_USER)) === game.user.id;
 }
