@@ -1,0 +1,30 @@
+{
+  "id": "foundry-dnd-bridge",
+  "title": "dnd Bridge",
+  "description": "Connects a world to the dnd campaign hub so it can read, write and watch allowed documents.",
+  "version": "#{VERSION}#",
+  "library": false,
+  "compatibility": {
+    "minimum": 13,
+    "verified": 14
+  },
+  "authors": [
+    {
+      "name": "Justin Conabree",
+      "url": "https://github.com/jconabree"
+    }
+  ],
+  "esmodules": ["scripts/module.js"],
+  "languages": [
+    {
+      "lang": "en",
+      "name": "English",
+      "path": "languages/en.json"
+    }
+  ],
+  "url": "#{URL}#",
+  "manifest": "#{MANIFEST}#",
+  "download": "#{DOWNLOAD}#",
+  "license": "LICENSE",
+  "readme": "README.md"
+}
