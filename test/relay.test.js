@@ -2,7 +2,7 @@ import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { Relay } from '../scripts/relay.js';
 
-const saved = { Hooks: globalThis.Hooks, foundry: globalThis.foundry };
+const saved = { Hooks: globalThis.Hooks, foundry: globalThis.foundry, game: globalThis.game };
 let hooks;
 let sent;
 let connected;
@@ -19,6 +19,8 @@ beforeEach(() => {
     };
     let n = 0;
     globalThis.foundry = { utils: { randomID: () => `ev${++n}` } };
+    const users = { 'sync-user': { isGM: true }, dm: { isGM: true }, player: { isGM: false } };
+    globalThis.game = { users: { get: (id) => users[id] } };
     sent = [];
     connected = true;
 });
@@ -61,9 +63,22 @@ test('an echo carries dndOp; a person edit right after has null', () => {
         uuid: 'JournalEntry.j1',
         data: { _id: 'j1' },
         userId: 'sync-user',
+        userIsGM: true,
         modifiedTime: '2026-12-09T10:00:00.000Z',
         dndOp: 'op7',
     });
+});
+
+test('an event says whether a GM made it; unknown users are not GMs', () => {
+    startRelay();
+    const page = doc('JournalEntryPage', 'p1');
+    hooks.get('updateJournalEntryPage')(page, {}, {}, 'player');
+    hooks.get('updateJournalEntryPage')(page, {}, {}, 'dm');
+    hooks.get('updateJournalEntryPage')(page, {}, {}, 'gone');
+    assert.deepEqual(
+        sent.map((f) => f.userIsGM),
+        [false, true, false],
+    );
 });
 
 test('create and delete events; delete carries no data', () => {

@@ -65,6 +65,7 @@ export class Relay {
             uuid: doc.uuid,
             data: event === 'delete' ? null : doc.toObject(),
             userId,
+            userIsGM: game.users?.get(userId)?.isGM === true,
             modifiedTime: new Date(doc._stats?.modifiedTime ?? Date.now()).toISOString(),
             dndOp: options?.dndOp ?? null,
         });
