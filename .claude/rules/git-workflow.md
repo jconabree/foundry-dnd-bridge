@@ -1,4 +1,4 @@
-<!-- SYNCED COPY: identical in foundry-getting-lost, foundry-rotate-scene, foundry-wled. Change all copies together. -->
+<!-- SYNCED COPY: identical in foundry-dnd-bridge, foundry-getting-lost, foundry-rotate-scene, foundry-wled. Change all copies together. -->
 # Git workflow rules
 
 - One branch per change: `feat/<topic>`, `fix/<topic>`, `chore/<topic>`.
@@ -7,7 +7,7 @@
 - Keep standards fix-ups (strict upgrade rule) and the functional change in separate commits; fix-up first.
 - Ask the user before: `git push`, `git tag`, `gh release`, `gh pr create`, `npm publish`.
 - Never force-push, rewrite published history, or bump versions unless explicitly asked.
-- Synced files, identical in `foundry-getting-lost`, `foundry-rotate-scene`, and `foundry-wled`:
+- Synced files, identical in `foundry-dnd-bridge`, `foundry-getting-lost`, `foundry-rotate-scene`, and `foundry-wled`:
   - `.claude/rules/foundry-api.md`
   - `.claude/rules/security.md`
   - `.claude/rules/code-quality.md`

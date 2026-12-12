@@ -1,4 +1,4 @@
-<!-- SYNCED COPY: identical in foundry-getting-lost, foundry-rotate-scene, foundry-wled. Change all copies together. -->
+<!-- SYNCED COPY: identical in foundry-dnd-bridge, foundry-getting-lost, foundry-rotate-scene, foundry-wled. Change all copies together. -->
 # Security rules
 
 - Never write user, document, or setting data through `innerHTML`, `insertAdjacentHTML`, or `outerHTML`.

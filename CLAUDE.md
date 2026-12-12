@@ -33,7 +33,7 @@ No build step; edit files in place.
 - Client-scoped settings live in the browser's `localStorage` as `foundry-dnd-bridge.<key>` (JSON-encoded); dnd's headless client writes them there before the world loads.
 
 ## Protocol
-The wire protocol (frames, ops, close codes 4401/4409/4426) is defined in the dnd repo's plan, section "Bridge protocol". Change it only together with dnd.
+The wire protocol (frames, ops, close codes 4401/4409/4426) is defined in the dnd Foundry sync plan, section "Bridge protocol". Change it only together with dnd.
 
 ## Verification checklist
 Static (run and paste real output):

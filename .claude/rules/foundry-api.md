@@ -1,4 +1,4 @@
-<!-- SYNCED COPY: identical in foundry-getting-lost, foundry-rotate-scene, foundry-wled. Change all copies together. -->
+<!-- SYNCED COPY: identical in foundry-dnd-bridge, foundry-getting-lost, foundry-rotate-scene, foundry-wled. Change all copies together. -->
 # Foundry API rules
 
 - Target: minimum v13, verified v14. Use v13+ APIs only; no v12 shims or fallbacks.
