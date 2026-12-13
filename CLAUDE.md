@@ -2,6 +2,8 @@
 
 Shared standards live in `.claude/rules/` (loaded automatically); this file covers only what is specific to this package.
 
+Those files and the lint/CI configs are copies managed by the jconabree/foundry-standards repo: edit them there, then run tools/sync. Check this repo against it with `node ../foundry-standards/tools/check.mjs .` (CI runs the same check as `standards`).
+
 ## What this is
 Foundry VTT module (id `foundry-dnd-bridge`). Connects one GM client per world to the dnd campaign hub over a WebSocket. dnd sends generic document operations (`get`, `list`, `create`, `update`, `delete`, `upload`, `info`) and the module answers them with Foundry's Document API; the module relays `create/update/delete<Type>` hooks back. It holds no journal-specific code: all mapping lives in dnd, so syncing another document type needs only an allow-list entry and dnd-side code. Plain ESM JavaScript: no build step; unit tests use `node --test`; `package.json` holds lint/format devDependencies only.
 
