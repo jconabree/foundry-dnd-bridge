@@ -1,4 +1,4 @@
-<!-- SYNCED COPY: identical in foundry-dnd-bridge, foundry-getting-lost, foundry-rotate-scene, foundry-wled. Change all copies together. -->
+<!-- Managed by jconabree/foundry-standards. Edit there, then run tools/sync. Do not edit this copy. -->
 # Code quality rules
 
 - Modern ESM: `const`/`let` (no `var`), `import`/`export`, `#private` class fields.
