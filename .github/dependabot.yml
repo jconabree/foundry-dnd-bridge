@@ -12,25 +12,18 @@ updates:
     groups:
       actions:
         patterns: ['*']
-  # npm. Lint-tool majors are grouped apart from routine minor/patch updates; fvtt-types bumps are ask-first (see CLAUDE.md).
+    ignore:
+      # Pins of these are managed by jconabree/foundry-standards: bump them there
+      # (verify.yml and tooling ci.yml together), then run tools/sync.
+      - dependency-name: 'actions/checkout'
+      - dependency-name: 'actions/setup-node'
+      - dependency-name: 'jconabree/foundry-standards'
+  # npm. Tool versions are pinned by the standards repo; fvtt-types bumps are ask-first (see CLAUDE.md).
   - package-ecosystem: 'npm'
     directory: '/'
     schedule:
       interval: 'weekly'
     groups:
-      # Lint/format/typing majors move together and are reviewed deliberately.
-      lint-majors:
-        patterns:
-          [
-            'eslint',
-            '@eslint/*',
-            '@eslint-community/*',
-            'typescript-eslint',
-            'typescript',
-            'prettier',
-            'globals',
-          ]
-        update-types: ['major']
       # Low-risk rollup of minor and patch dev-dependency updates.
       dev-dependencies:
         dependency-type: 'development'
@@ -39,6 +32,11 @@ updates:
     ignore:
       # fvtt-types bumps are migration-sized; update manually (see CLAUDE.md).
       - dependency-name: '@league-of-foundry-developers/fvtt-types'
-      # TypeScript majors must follow fvtt-types' peer range; update manually.
+      # Pinned by jconabree/foundry-standards versions.json; bump there, then run tools/sync.
+      - dependency-name: 'eslint'
+      - dependency-name: '@eslint/js'
+      - dependency-name: '@eslint-community/eslint-plugin-eslint-comments'
+      - dependency-name: 'globals'
+      - dependency-name: 'prettier'
+      - dependency-name: 'typescript-eslint'
       - dependency-name: 'typescript'
-        update-types: ['version-update:semver-major']
