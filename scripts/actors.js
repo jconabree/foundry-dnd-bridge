@@ -1,3 +1,4 @@
+import logger from './logger.js';
 import { OpError, isObject, isString, requireArgs } from './args.js';
 import { documentTypesOf } from './allow-list.js';
 import { DDB_CONDITIONS, DDB_IMPORTER_ID, SETTINGS } from './constants.js';
@@ -215,6 +216,27 @@ async function ensureFolderPath(path, opId) {
 
 const linkedCharacterId = (actor) => actor.flags?.ddbimporter?.dndbeyond?.characterId;
 
+/**
+ * The world character already linked to this D&D Beyond character, so an import whose answer dnd
+ * never received (a timeout) is re-imported in place instead of duplicated. With several, the most
+ * recently modified.
+ * @returns {Actor | null}
+ */
+function linkedActor(ddbCharacterId) {
+    const linked = Array.from(game.actors.values())
+        .filter(
+            (actor) =>
+                actor.type === 'character' && Number(linkedCharacterId(actor)) === ddbCharacterId,
+        )
+        .sort((a, b) => (b._stats?.modifiedTime ?? 0) - (a._stats?.modifiedTime ?? 0));
+    if (linked.length > 1) {
+        logger.debug(
+            `${linked.length} actors are linked to D&D Beyond character ${ddbCharacterId}; re-importing the most recently modified, ${linked[0].uuid}`,
+        );
+    }
+    return linked[0] ?? null;
+}
+
 const NO_DATA =
     'no character data (check that the character is public on D&D Beyond and that the D&D Beyond login is valid)';
 
@@ -379,7 +401,8 @@ export const ACTOR_OPS = {
         });
         requireBridgeUser();
         const api = ddbApi();
-        const existing = actorUuid ? await characterByUuid(actorUuid) : null;
+        const existing =
+            (actorUuid ? await characterByUuid(actorUuid) : null) ?? linkedActor(ddbCharacterId);
         const actor = existing
             ? await reimport(api, existing, ddbCharacterId)
             : await importNew(api, ddbCharacterId, folderName, opId);
