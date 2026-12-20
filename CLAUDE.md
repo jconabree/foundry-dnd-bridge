@@ -3,7 +3,7 @@
 Shared standards live in `.claude/rules/` (loaded automatically); this file covers only what is specific to this package.
 
 ## What this is
-Foundry VTT module (id `foundry-dnd-bridge`). Connects one GM client per world to the dnd campaign hub over a WebSocket. dnd sends generic document operations (`get`, `list`, `create`, `update`, `delete`, `upload`, `info`) and the module answers them with Foundry's Document API; the module relays `create/update/delete<Type>` hooks back. It holds no journal-specific code: all mapping lives in dnd, so syncing another document type needs only an allow-list entry and dnd-side code. Plain ESM JavaScript: no build step; unit tests use `node --test`; `package.json` holds lint/format devDependencies only.
+Foundry VTT module (id `foundry-dnd-bridge`). Connects one GM client per world to the dnd campaign hub over a WebSocket. dnd sends generic document operations (`get`, `list`, `create`, `update`, `delete`, `upload`, `info`), plus character actor ops that drive ddb-importer (`scripts/actors.js`), and the module answers them with Foundry's Document API; the module relays `create/update/delete<Type>` hooks back. It holds no journal-specific code: all mapping lives in dnd, so syncing another document type needs only an allow-list entry and dnd-side code. Plain ESM JavaScript: no build step; unit tests use `node --test`; `package.json` holds lint/format devDependencies only.
 
 ## Commands
 No build step; edit files in place.
@@ -21,6 +21,9 @@ No build step; edit files in place.
 - `scripts/bridge.js`: `Bridge` opens or closes the connection per role (behind a Web Lock per world, so one tab per browser profile) and wires ops and the relay.
 - `scripts/connection.js`: `Connection`: hello, ping every 30 s, backoff 1-60 s, stops on 4401/4409/4426 (with an error) and 4410 (superseded, quietly); drops a socket that answers none of three pings. Never logs frames (hello holds the token).
 - `scripts/operations.js`: `handleOp()` answers dnd's ops; validates args, the allow-list (`scripts/allow-list.js`), world-only uuids and uploads (images only, under `worlds/<world>/dnd/`); ops without a string id are dropped; writes pass `{dndOp: <op id>}`.
+- `scripts/args.js`: `OpError` and `requireArgs()`, shared by the op handlers.
+- `scripts/actors.js`: the character actor ops (`actor.import`, `actor.read`, `actor.patch`, `ddb.configure`), outside the allow-list: world `character` actors only. `configureDdb()` answers ddb-importer's cookie/proxy settings from memory by wrapping this client's `game.settings.get` (never saved; see README).
+- `scripts/plain.js`: `toPlain()`, JSON-safe data from prepared Foundry objects (own keys plus subclass getters, cycle and depth guards).
 - `scripts/relay.js`: `Relay` turns `create/update/delete<Type>` hooks of allowed types into event frames, queued until `welcome`.
 - `scripts/info.js`: the hello `info`.
 - `scripts/guard.js`: `guard()` wraps hook handlers so none throws into Foundry.

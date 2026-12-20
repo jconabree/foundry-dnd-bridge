@@ -1,0 +1,379 @@
+import { OpError, isObject, isString, requireArgs } from './args.js';
+import { documentTypesOf } from './allow-list.js';
+import { DDB_CONDITIONS, DDB_IMPORTER_ID } from './constants.js';
+import { toPlain } from './plain.js';
+
+// ---- ddb-importer settings, overridden in this client's memory only --------------------------
+
+let ddbOverrides = null;
+const wrappedSettings = new WeakSet();
+
+/**
+ * Answers ddb-importer's cookie and proxy settings from memory in this client. They are world
+ * settings: saving them would put the cookie in the world's data and backups and point every
+ * client at dnd's private proxy. A later call replaces the values. Never logs them.
+ * @param {{cookie: string, proxyUrl: string}} config The D&D Beyond cookie and the proxy address.
+ */
+export function configureDdb({ cookie, proxyUrl }) {
+    ddbOverrides = new Map([
+        ['cobalt-cookie', cookie],
+        ['cobalt-cookie-local', false],
+        ['custom-proxy', true],
+        ['api-endpoint', proxyUrl],
+        ['beta-key', ''],
+    ]);
+    const settings = game.settings;
+    if (wrappedSettings.has(settings)) return;
+    const original = settings.get;
+    settings.get = function get(namespace, key, ...rest) {
+        if (namespace === DDB_IMPORTER_ID && ddbOverrides.has(key)) return ddbOverrides.get(key);
+        return original.call(this, namespace, key, ...rest);
+    };
+    wrappedSettings.add(settings);
+}
+
+/** Text from ddb-importer with the cookie taken out, in case an error message echoes it. */
+const withoutCookie = (text) => {
+    const cookie = ddbOverrides?.get('cobalt-cookie');
+    return cookie ? text.split(cookie).join('[cookie]') : text;
+};
+
+const ddbConfigured = () => ddbOverrides !== null && wrappedSettings.has(game.settings);
+
+function ddbApi() {
+    const module = game.modules.get(DDB_IMPORTER_ID);
+    if (!module?.active) throw new OpError('ddb-importer not active');
+    const { api } = module;
+    if (
+        typeof api?.importCharacterById !== 'function' ||
+        typeof api.importCharacter !== 'function'
+    ) {
+        throw new OpError('ddb-importer has no import API');
+    }
+    if (!ddbConfigured()) throw new OpError('ddb not configured');
+    return api;
+}
+
+// ---- payload -----------------------------------------------------------------------------------
+
+function read(getter) {
+    try {
+        return getter();
+    } catch {
+        return undefined;
+    }
+}
+
+const plainOf = (getter) => toPlain(read(getter));
+
+function damagePart(part) {
+    if (!isObject(part)) return null;
+    const types = plainOf(() => part.types);
+    return { formula: plainOf(() => part.formula), types: Array.isArray(types) ? types : [] };
+}
+
+function activityPayload(activity) {
+    const save = read(() => activity.save);
+    const attack = read(() => activity.attack);
+    const parts = read(() => activity.damage?.parts);
+    const healing = read(() => activity.healing);
+    return {
+        id: plainOf(() => activity.id),
+        type: plainOf(() => activity.type),
+        name: plainOf(() => activity.name),
+        activation: plainOf(() => activity.activation),
+        save: isObject(save)
+            ? { ability: plainOf(() => save.ability), dc: { value: plainOf(() => save.dc?.value) } }
+            : null,
+        attack: isObject(attack)
+            ? {
+                  ability: plainOf(() => attack.ability),
+                  bonus: plainOf(() => attack.bonus),
+                  toHit: plainOf(() => activity.labels?.toHit),
+                  type: plainOf(() => attack.type),
+              }
+            : null,
+        damage: { parts: Array.from(parts ?? [], damagePart).filter(Boolean) },
+        healing: damagePart(healing),
+        uses: plainOf(() => activity.uses),
+        labels: plainOf(() => activity.labels),
+    };
+}
+
+function activitiesOf(item) {
+    const activities = read(() => item.system?.activities);
+    if (!isObject(activities)) return [];
+    const list =
+        typeof activities.values === 'function'
+            ? [...activities.values()]
+            : Object.values(activities);
+    return list.filter(isObject).map(activityPayload);
+}
+
+function itemPayload(item) {
+    return {
+        id: item.id,
+        name: item.name,
+        type: item.type,
+        system: toPlain(item.system, { omit: ['activities'] }) ?? {},
+        labels: plainOf(() => item.labels) ?? {},
+        flags: { ddbimporter: plainOf(() => item.flags?.ddbimporter) ?? {} },
+        activities: activitiesOf(item),
+    };
+}
+
+/**
+ * The prepared actor as dnd's mapper reads it: derived `system` values, and per item its
+ * `system`, `labels`, `flags.ddbimporter` and prepared activities.
+ * @param {Actor} actor A prepared character actor.
+ * @returns {object}
+ */
+export function actorPayload(actor) {
+    return {
+        uuid: actor.uuid,
+        name: actor.name,
+        type: actor.type,
+        system: toPlain(actor.system) ?? {},
+        ownership: toPlain(actor.ownership) ?? {},
+        items: Array.from(actor.items.values(), itemPayload),
+    };
+}
+
+// ---- resolving ---------------------------------------------------------------------------------
+
+/** A world character actor by uuid, or null when the uuid no longer resolves. */
+async function characterByUuid(uuid) {
+    const types = documentTypesOf(uuid);
+    if (types?.length !== 1 || types[0] !== 'Actor') {
+        throw new OpError('only world actors are allowed');
+    }
+    const actor = await foundry.utils.fromUuid(uuid);
+    if (!actor) return null;
+    if (actor.documentName !== 'Actor' || actor.type !== 'character') {
+        throw new OpError(`not a character: ${uuid}`);
+    }
+    return actor;
+}
+
+async function requireCharacter(uuid) {
+    const actor = await characterByUuid(uuid);
+    if (!actor) throw new OpError(`not found: ${uuid}`);
+    return actor;
+}
+
+// ---- import ------------------------------------------------------------------------------------
+
+const OWNERSHIP_LEVELS = new Set([-1, 0, 1, 2, 3]);
+const isOwnership = (value) =>
+    isObject(value) &&
+    Object.hasOwn(value, 'default') &&
+    Object.values(value).every((level) => OWNERSHIP_LEVELS.has(level));
+const isFolderPath = (value) =>
+    isString(value) && value.split('/').every((segment) => segment.trim().length > 0);
+const isPositiveInteger = (value) => Number.isInteger(value) && value > 0;
+
+async function ensureFolderPath(path, opId) {
+    const folderClass = CONFIG.Folder.documentClass;
+    let parentId = null;
+    for (const name of path.split('/').map((segment) => segment.trim())) {
+        const existing = Array.from(game.folders.values()).find(
+            (folder) =>
+                folder.type === 'Actor' &&
+                folder.name === name &&
+                (folder.folder?.id ?? null) === parentId,
+        );
+        const folder =
+            existing ??
+            (await folderClass.create({ name, type: 'Actor', folder: parentId }, { dndOp: opId }));
+        if (!folder) throw new OpError(`could not create the folder ${name}`);
+        parentId = folder.id;
+    }
+    return parentId;
+}
+
+const linkedCharacterId = (actor) => actor.flags?.ddbimporter?.dndbeyond?.characterId;
+
+/** Collects ddb-importer's error notices, so a failure can say why. */
+function quietNotifier() {
+    const errors = [];
+    const notifier = (title, { message = false, isError = false } = {}) => {
+        if (isError) errors.push(withoutCookie(String(message || title)));
+    };
+    return { notifier, failure: () => (errors.length ? `: ${errors.at(-1)}` : '') };
+}
+
+async function reimport(api, actor, ddbCharacterId) {
+    const linked = linkedCharacterId(actor);
+    if (Number(linked) !== ddbCharacterId) {
+        throw new OpError(
+            `${actor.uuid} is linked to D&D Beyond character ${linked ?? 'none'}, not ${ddbCharacterId}`,
+        );
+    }
+    const { notifier, failure } = quietNotifier();
+    if (!(await api.importCharacter({ actor, notifier }))) {
+        throw new OpError(`ddb-importer import failed${failure()}`);
+    }
+    return actor;
+}
+
+async function importNew(api, ddbCharacterId, folderName, opId) {
+    const folderId = await ensureFolderPath(folderName, opId);
+    const before = new Set(game.actors.keys());
+    const created = () =>
+        Array.from(game.actors.values()).filter(
+            (actor) => !before.has(actor.id) && Number(linkedCharacterId(actor)) === ddbCharacterId,
+        );
+    const { notifier, failure } = quietNotifier();
+    let imported = false;
+    let detail;
+    try {
+        imported = await api.importCharacterById(ddbCharacterId, notifier, folderId);
+        detail = failure();
+    } catch (error) {
+        detail = `: ${withoutCookie(error instanceof Error ? error.message : String(error))}`;
+    }
+    const [actor] = created();
+    if (imported && actor) return actor;
+    for (const leftover of created()) await leftover.delete({ dndOp: opId });
+    throw new OpError(
+        imported
+            ? 'ddb-importer finished without creating an actor'
+            : `ddb-importer import failed${detail}`,
+    );
+}
+
+// ---- patch -------------------------------------------------------------------------------------
+
+const SLOT_KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'pact'];
+
+function checked(value, name, check) {
+    if (!check(value)) throw new OpError(`bad state: ${name}`);
+    return value;
+}
+
+const intIn = (min, max) => (value) => Number.isInteger(value) && value >= min && value <= max;
+const COUNT = intIn(0, Number.MAX_SAFE_INTEGER);
+const isCounts = (value) => isObject(value) && Object.values(value).every(COUNT);
+
+function slotUpdates(actor, slotsUsed, update) {
+    for (const key of SLOT_KEYS) {
+        if (slotsUsed[key] === undefined) continue;
+        const path = key === 'pact' ? 'pact' : `spell${key}`;
+        const max = read(() => actor.system.spells[path].max);
+        if (!Number.isInteger(max)) continue;
+        update[`system.spells.${path}.value`] = Math.max(0, max - slotsUsed[key]);
+    }
+}
+
+const isBoolean = (value) => typeof value === 'boolean';
+const STATE_FIELDS = [
+    ['hp_current', 'system.attributes.hp.value', COUNT],
+    ['hp_temp', 'system.attributes.hp.temp', COUNT],
+    ['inspiration', 'system.attributes.inspiration', isBoolean],
+    ['exhaustion', 'system.attributes.exhaustion', intIn(0, 6)],
+];
+const DEATH_SIDES = ['success', 'failure'];
+
+/** The actor update for a dnd `schema.State`; any other key in the state is ignored. */
+function stateUpdate(actor, state) {
+    const update = {};
+    for (const [key, path, check] of STATE_FIELDS) {
+        const value = state[key];
+        if (value !== undefined && value !== null) update[path] = checked(value, key, check);
+    }
+    if (state.death_saves !== undefined) {
+        const death = checked(state.death_saves, 'death_saves', isObject);
+        for (const side of DEATH_SIDES) {
+            if (death[side] === undefined) continue;
+            update[`system.attributes.death.${side}`] = checked(
+                death[side],
+                `death_saves.${side}`,
+                intIn(0, 3),
+            );
+        }
+    }
+    if (state.slots_used !== undefined) {
+        slotUpdates(actor, checked(state.slots_used, 'slots_used', isCounts), update);
+    }
+    return update;
+}
+
+function usesUpdates(actor, uses) {
+    if (uses === undefined) return [];
+    checked(uses, 'uses', isCounts);
+    return Array.from(actor.items.values())
+        .filter((item) => {
+            const id = item.flags?.ddbimporter?.id;
+            return (
+                id !== undefined &&
+                id !== null &&
+                Object.hasOwn(uses, String(id)) &&
+                isObject(item.system?.uses)
+            );
+        })
+        .map((item) => ({
+            _id: item.id,
+            'system.uses.spent': uses[String(item.flags.ddbimporter.id)],
+        }));
+}
+
+function conditionToggles(actor, conditions) {
+    if (conditions === undefined) return [];
+    const wanted = new Set(
+        checked(
+            conditions,
+            'conditions',
+            (v) => Array.isArray(v) && v.every((c) => typeof c === 'string'),
+        ),
+    );
+    const known = new Set((CONFIG.statusEffects ?? []).map((effect) => effect.id));
+    return DDB_CONDITIONS.filter((id) => known.has(id))
+        .map((id) => [id, wanted.has(id)])
+        .filter(([id, active]) => Boolean(actor.statuses?.has(id)) !== active);
+}
+
+// ---- ops ---------------------------------------------------------------------------------------
+
+export const ACTOR_OPS = {
+    async 'actor.import'(args, { opId }) {
+        const { ddbCharacterId, actorUuid, folderName, ownership } = requireArgs(args, {
+            ddbCharacterId: isPositiveInteger,
+            'actorUuid?': isString,
+            folderName: isFolderPath,
+            ownership: isOwnership,
+        });
+        const api = ddbApi();
+        const existing = actorUuid ? await characterByUuid(actorUuid) : null;
+        const actor = existing
+            ? await reimport(api, existing, ddbCharacterId)
+            : await importNew(api, ddbCharacterId, folderName, opId);
+        await actor.update({ ownership }, { dndOp: opId, recursive: false });
+        return actorPayload(game.actors.get(actor.id) ?? actor);
+    },
+
+    async 'actor.read'(args) {
+        const { actorUuid } = requireArgs(args, { actorUuid: isString });
+        return actorPayload(await requireCharacter(actorUuid));
+    },
+
+    async 'actor.patch'(args, { opId }) {
+        const { actorUuid, state } = requireArgs(args, { actorUuid: isString, state: isObject });
+        const actor = await requireCharacter(actorUuid);
+        const update = stateUpdate(actor, state);
+        const items = usesUpdates(actor, state.uses);
+        const toggles = conditionToggles(actor, state.conditions);
+        if (Object.keys(update).length) await actor.update(update, { dndOp: opId });
+        if (items.length) await actor.updateEmbeddedDocuments('Item', items, { dndOp: opId });
+        for (const [id, active] of toggles) await actor.toggleStatusEffect(id, { active });
+        return { ok: true };
+    },
+
+    async 'ddb.configure'(args) {
+        const { cookie, proxyUrl } = requireArgs(args, {
+            cookie: isString,
+            proxyUrl: (value) => isString(value) && /^https?:\/\/[^\s/]+/.test(value),
+        });
+        configureDdb({ cookie, proxyUrl });
+        return { ok: true };
+    },
+};

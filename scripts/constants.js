@@ -14,3 +14,21 @@ export const CLOSE_CODES = Object.freeze({
 });
 /** dnd closed this socket because another client of the same world connected after it. */
 export const SUPERSEDED_CODE = 4410;
+export const DDB_IMPORTER_ID = 'ddb-importer';
+/** dnd5e status ids for the conditions D&D Beyond tracks; `actor.patch` sets these and no others. */
+export const DDB_CONDITIONS = Object.freeze([
+    'blinded',
+    'charmed',
+    'deafened',
+    'frightened',
+    'grappled',
+    'incapacitated',
+    'invisible',
+    'paralyzed',
+    'petrified',
+    'poisoned',
+    'prone',
+    'restrained',
+    'stunned',
+    'unconscious',
+]);
