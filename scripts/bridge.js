@@ -1,6 +1,6 @@
 import logger from './logger.js';
 import { Connection } from './connection.js';
-import { MODULE_ID, SETTINGS } from './constants.js';
+import { MODULE_ID, SETTINGS, worldId } from './constants.js';
 import { handleOp } from './operations.js';
 import { info } from './info.js';
 import { Relay } from './relay.js';
@@ -33,19 +33,6 @@ export class Bridge {
         this.#locks = locks;
     }
 
-    /** Opens or closes the connection to match whether this client should run the bridge. */
-    updateRole() {
-        const run = shouldRunBridge(game);
-        if (run && !this.#running) this.#start();
-        else if (!run && this.#running) this.#stop();
-    }
-
-    /** Settings changed: drop the connection and reopen it with the new settings if still the runner. */
-    restart() {
-        this.#stop();
-        this.updateRole();
-    }
-
     #start() {
         this.#running = true;
         if (!this.#locks) {
@@ -54,18 +41,21 @@ export class Bridge {
         }
         const abort = new AbortController();
         this.#abortLock = abort;
-        this.#locks
-            .request(`${MODULE_ID}:${game.world.id}`, { signal: abort.signal }, () => {
+        void this.#requestLock(abort);
+    }
+
+    async #requestLock(abort) {
+        try {
+            await this.#locks.request(`${MODULE_ID}:${worldId()}`, { signal: abort.signal }, () => {
                 if (abort.signal.aborted) return undefined;
                 this.#open();
                 return new Promise((resolve) => {
                     this.#releaseLock = resolve;
                 });
-            })
-            .catch((error) => {
-                if (!abort.signal.aborted)
-                    logger.error('Could not take the dnd bridge lock', error);
             });
+        } catch (error) {
+            if (!abort.signal.aborted) logger.error('Could not take the dnd bridge lock', error);
+        }
     }
 
     #open() {
@@ -76,7 +66,7 @@ export class Bridge {
         this.#connection = this.#createConnection({
             url: getSetting(SETTINGS.DND_URL),
             token: getSetting(SETTINGS.TOKEN),
-            world: game.world.id,
+            world: worldId(),
             info,
             onFrame: (frame) => this.#onFrame(frame, allowList),
             onWelcome: () => {
@@ -112,9 +102,32 @@ export class Bridge {
 
     #onFrame(frame, allowList) {
         if (frame.type !== 'op') return;
-        const connection = this.#connection;
-        handleOp(frame, { allowList, info })
-            .then((result) => result && connection?.send(result))
-            .catch((error) => logger.error('Could not answer an op from dnd', error));
+        void this.#answerOp(frame, allowList, this.#connection);
+    }
+
+    async #answerOp(frame, allowList, connection) {
+        try {
+            const result = await handleOp(frame, { allowList, info });
+            if (result) connection?.send(result);
+        } catch (error) {
+            logger.error('Could not answer an op from dnd', error);
+        }
+    }
+
+    /**
+     * Opens or closes the connection to match whether this client should run the bridge.
+     */
+    updateRole() {
+        const isRun = shouldRunBridge(game);
+        if (isRun && !this.#running) this.#start();
+        else if (!isRun && this.#running) this.#stop();
+    }
+
+    /**
+     * Settings changed: drop the connection and reopen it with the new settings if still the runner.
+     */
+    restart() {
+        this.#stop();
+        this.updateRole();
     }
 }

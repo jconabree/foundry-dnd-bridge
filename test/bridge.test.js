@@ -68,13 +68,20 @@ beforeEach(() => {
         i18n: { localize: (key) => key },
     };
     globalThis.ui = {
-        notifications: { warn: (m) => warnings.push(m), error: (m) => errors.push(m) },
+        notifications: {
+            warn: (m) => {
+                warnings.push(m);
+            },
+            error: (m) => {
+                errors.push(m);
+            },
+        },
     };
     globalThis.Hooks = { on: () => 1, off: () => {} };
     globalThis.foundry = {
         utils: {
             randomID: () => 'r',
-            parseUuid: (uuid) => ({ primaryType: uuid.split('.')[0], embedded: [] }),
+            parseUuid: (uuid) => ({ primaryType: uuid.split('.', 1)[0], embedded: [] }),
         },
     };
 });
@@ -85,6 +92,8 @@ afterEach(() => {
 
 const makeBridge = () =>
     new Bridge({ createConnection: (options) => new FakeConnection(options), locks: null });
+
+const settle = async (callback, resolve) => resolve(await callback());
 
 test('the chosen GM opens one connection; a second updateRole does not open another', () => {
     const bridge = makeBridge();
@@ -114,15 +123,16 @@ test('restart closes the old connection before opening a new one', () => {
     const bridge = makeBridge();
     bridge.updateRole();
     const first = connections[0];
-    let openWhileOld = false;
+    let isOpenWhileOld = false;
     const originalOpen = FakeConnection.prototype.open;
     FakeConnection.prototype.open = function () {
-        openWhileOld = first.open_;
+        isOpenWhileOld = first.open_;
+        // eslint-disable-next-line unicorn/no-this-outside-of-class -- a prototype-method wrapper must forward the caller's `this`
         originalOpen.call(this);
     };
     bridge.restart();
     FakeConnection.prototype.open = originalOpen;
-    assert.equal(openWhileOld, false);
+    assert.equal(isOpenWhileOld, false);
     assert.equal(live().length, 1);
 });
 
@@ -154,7 +164,7 @@ test('a refusal shows the matching error and the token is in no notification', (
     bridge.updateRole();
     connections[0].options.onFatal(4401);
     assert.deepEqual(errors, ['foundry-dnd-bridge.refused.4401']);
-    assert.ok(![...warnings, ...errors].some((m) => m.includes('secret')));
+    assert.ok([...warnings, ...errors].every((m) => !m.includes('secret')));
 });
 
 test('superseded by dnd: no toast, and no reconnect until the role changes', () => {
@@ -179,7 +189,7 @@ test('with Web Locks, only the tab holding the world lock connects, and it relea
             requests.push(name);
             return new Promise((resolve) => {
                 release = resolve;
-                if (requests.length === 1) callback().then(resolve);
+                if (requests.length === 1) void settle(callback, resolve);
             });
         },
     };

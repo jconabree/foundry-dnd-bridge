@@ -13,43 +13,11 @@ export class Relay {
     #queue = [];
     #ready = false;
 
-    /** @param {{ send: (frame: object) => boolean }} options `send` returns false when not sent. */
+    /**
+     * @param {{ send: (frame: object) => boolean }} options `send` returns false when not sent.
+     */
     constructor({ send }) {
         this.#send = send;
-    }
-
-    /** @param {string[]} allowList The document types to relay. */
-    start(allowList) {
-        this.stop();
-        for (const documentName of allowList) {
-            this.#on(`create${documentName}`, (doc, options, userId) =>
-                this.#relay('create', doc, options, userId),
-            );
-            this.#on(`update${documentName}`, (doc, _changes, options, userId) =>
-                this.#relay('update', doc, options, userId),
-            );
-            this.#on(`delete${documentName}`, (doc, options, userId) =>
-                this.#relay('delete', doc, options, userId),
-            );
-        }
-    }
-
-    stop() {
-        for (const [name, id] of this.#hooks) Hooks.off(name, id);
-        this.#hooks = [];
-        this.#queue = [];
-        this.#ready = false;
-    }
-
-    /** dnd accepted the connection: send what is queued, then relay directly. */
-    welcome() {
-        this.#ready = true;
-        this.#flush();
-    }
-
-    /** The connection was lost: queue until the next welcome. */
-    pause() {
-        this.#ready = false;
     }
 
     #on(name, handler) {
@@ -89,5 +57,45 @@ export class Relay {
             }
             this.#queue.shift();
         }
+    }
+
+    /**
+     * @param {string[]} allowList The document types to relay.
+     */
+    start(allowList) {
+        this.stop();
+        for (const documentName of allowList) {
+            this.#on(`create${documentName}`, (doc, options, userId) =>
+                this.#relay('create', doc, options, userId),
+            );
+            this.#on(`update${documentName}`, (doc, _changes, options, userId) =>
+                this.#relay('update', doc, options, userId),
+            );
+            this.#on(`delete${documentName}`, (doc, options, userId) =>
+                this.#relay('delete', doc, options, userId),
+            );
+        }
+    }
+
+    stop() {
+        for (const [name, id] of this.#hooks) Hooks.off(name, id);
+        this.#hooks = [];
+        this.#queue = [];
+        this.#ready = false;
+    }
+
+    /**
+     * dnd accepted the connection: send what is queued, then relay directly.
+     */
+    welcome() {
+        this.#ready = true;
+        this.#flush();
+    }
+
+    /**
+     * The connection was lost: queue until the next welcome.
+     */
+    pause() {
+        this.#ready = false;
     }
 }

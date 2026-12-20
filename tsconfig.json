@@ -1,0 +1,14 @@
+{
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "strict": false,
+    "module": "ESNext",
+    "target": "ESNext",
+    "moduleResolution": "bundler",
+    "types": ["@league-of-foundry-developers/fvtt-types"],
+    "skipLibCheck": true
+  },
+  "include": ["scripts/**/*.js"]
+}

@@ -96,11 +96,13 @@ test('create and delete events; delete carries no data', () => {
 
 test('only allow-listed types get hooks', () => {
     startRelay(['JournalEntry']);
-    assert.deepEqual([...hooks.keys()].sort(), [
-        'createJournalEntry',
-        'deleteJournalEntry',
-        'updateJournalEntry',
-    ]);
+    assert.deepEqual(
+        hooks
+            .keys()
+            .toArray()
+            .toSorted((a, b) => a.localeCompare(b)),
+        ['createJournalEntry', 'deleteJournalEntry', 'updateJournalEntry'],
+    );
 });
 
 test('events before welcome are queued and sent after it, in order', () => {

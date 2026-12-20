@@ -8,7 +8,9 @@ let errors;
 
 beforeEach(() => {
     errors = [];
-    logger.error = (...args) => errors.push(args);
+    logger.error = (...args) => {
+        errors.push(args);
+    };
 });
 
 afterEach(() => {

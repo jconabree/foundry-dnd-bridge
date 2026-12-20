@@ -61,7 +61,10 @@ beforeEach(() => {
     fakeDoc('JournalEntryPage', 'p1', { data: { name: 'Page' } }, journal);
     fakeDoc('Actor', 'a1', { data: { name: 'Hero' } });
     const worldDocs = (name) =>
-        [...docs.values()].filter((d) => d.documentName === name && !d.parent);
+        docs
+            .values()
+            .filter((d) => d.documentName === name && !d.parent)
+            .toArray();
     globalThis.foundry = {
         utils: { fromUuid: async (uuid) => docs.get(uuid) ?? null, parseUuid },
         applications: {
@@ -104,7 +107,9 @@ beforeEach(() => {
     globalThis.game = {
         world: { id: 'w' },
         user: { can: (permission) => permission === 'FILES_UPLOAD' },
-        collections: { get: (name) => (globalThis.CONFIG[name] ? worldDocs(name) : undefined) },
+        collections: {
+            get: (name) => (Object.hasOwn(globalThis.CONFIG, name) ? worldDocs(name) : undefined),
+        },
     };
 });
 
@@ -122,7 +127,8 @@ test('get returns toObject, or null for a missing document', async () => {
         ok: true,
         data: { _id: 'j1', name: 'Old' },
     });
-    assert.equal((await op('get', { uuid: 'JournalEntry.zz' })).data, null);
+    const missing = await op('get', { uuid: 'JournalEntry.zz' });
+    assert.equal(missing.data, null);
 });
 
 for (const [name, args] of [
@@ -150,7 +156,8 @@ test('an embedded page needs both its own type and its parent type allowed', asy
         { allowList: ['JournalEntryPage'] },
     );
     assert.equal(pageOnly.error, 'type not allowed: JournalEntry');
-    assert.equal((await op('get', { uuid: 'JournalEntry.j1.JournalEntryPage.p1' })).ok, true);
+    const embedded = await op('get', { uuid: 'JournalEntry.j1.JournalEntryPage.p1' });
+    assert.equal(embedded.ok, true);
 });
 
 test('compendium documents are refused', async () => {
@@ -180,7 +187,8 @@ test('list filters by folder and modifiedSince', async () => {
 });
 
 test('list of an embedded type is an error', async () => {
-    assert.equal((await op('list', { documentName: 'JournalEntryPage' })).ok, false);
+    const listed = await op('list', { documentName: 'JournalEntryPage' });
+    assert.equal(listed.ok, false);
 });
 
 test('every write carries the op id as dndOp', async () => {
@@ -210,16 +218,13 @@ test('create with a parent returns the created page; delete returns the uuid', a
         parent: 'JournalEntry.j1',
     });
     assert.deepEqual(created.data, { _id: 'new', name: 'P' });
-    assert.deepEqual((await op('delete', { uuid: 'JournalEntry.j2' })).data, {
-        uuid: 'JournalEntry.j2',
-    });
+    const deleted = await op('delete', { uuid: 'JournalEntry.j2' });
+    assert.deepEqual(deleted.data, { uuid: 'JournalEntry.j2' });
 });
 
 test('update or delete of a missing document is an error', async () => {
-    assert.equal(
-        (await op('update', { uuid: 'JournalEntry.zz', data: {} })).error,
-        'not found: JournalEntry.zz',
-    );
+    const updated = await op('update', { uuid: 'JournalEntry.zz', data: {} });
+    assert.equal(updated.error, 'not found: JournalEntry.zz');
 });
 
 test('upload decodes base64 into a file under the given path', async () => {

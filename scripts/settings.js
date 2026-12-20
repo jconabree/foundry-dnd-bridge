@@ -13,7 +13,7 @@ const i18nKeys = (key) => ({
 export function registerSettings({ onChange }) {
     const { ArrayField, StringField } = foundry.data.fields;
     const register = (key, scope, type, extra = {}) =>
-        game.settings.register(MODULE_ID, key, {
+        /** @type {any} */ (game.settings).register(MODULE_ID, key, {
             ...i18nKeys(key),
             scope,
             config: true,
@@ -38,6 +38,7 @@ export function registerSettings({ onChange }) {
     );
 }
 
+// `any`: fvtt-types only knows the `core` namespace for settings; module keys are registered above.
 export function getSetting(key) {
-    return game.settings.get(MODULE_ID, key);
+    return /** @type {any} */ (game.settings).get(MODULE_ID, key);
 }
