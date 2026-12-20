@@ -5,10 +5,15 @@
   "semi": true,
   "printWidth": 100,
   "trailingComma": "all",
+  "plugins": ["prettier-plugin-packagejson"],
   "overrides": [
     {
       "files": ["*.json", "*.yml", "*.yaml"],
       "options": { "tabWidth": 2 }
+    },
+    {
+      "files": ["*.hbs", "templates/**/*.html"],
+      "options": { "parser": "glimmer" }
     }
   ]
 }

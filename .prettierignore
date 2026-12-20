@@ -1,5 +1,9 @@
 dist/
 node_modules/
 package-lock.json
-**/*.hbs
 **/*.md
+# Templates glimmer cannot parse: <repo>: <path> — <parse error>
+# foundry-getting-lost: src/templates/journal/lost-map-view.hbs — SyntaxError: Cannot use mustaches in an elements tagname (4:11)
+src/templates/journal/lost-map-view.hbs
+# foundry-getting-lost: src/templates/journal/lost-map-result-view.hbs — SyntaxError: Cannot use mustaches in an elements tagname (4:11)
+src/templates/journal/lost-map-result-view.hbs

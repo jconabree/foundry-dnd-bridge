@@ -18,8 +18,23 @@
       "Bash(git push*)",
       "Bash(git tag*)",
       "Bash(gh release *)",
+      "Bash(gh release create*)",
       "Bash(gh pr create*)",
       "Bash(npm publish*)"
+    ]
+  },
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/lint-on-edit.mjs\"",
+            "timeout": 30
+          }
+        ]
+      }
     ]
   }
 }
