@@ -10,6 +10,7 @@ The module is generic. dnd asks it to read, create, update or delete documents o
 ## Requirements
 - Foundry v13 or v14. dnd syncs only with Foundry v14 worlds; on v13 it refuses the connection and the module says so.
 - A dnd campaign with a Foundry sync token (campaign → Foundry tab, DM only).
+- Optional: the dnd5e system and [ddb-importer](https://github.com/MrPrimate/ddb-importer) (verified 7.4.3), for dnd's D&D Beyond character sheets. Without them the actor ops answer with an error and nothing else changes.
 
 ## Settings
 - **dnd sync address** (this browser only): dnd's sync WebSocket, e.g. `wss://dnd.example.com/api/foundry/sync`. Empty by default; the bridge stays off until it is set.
@@ -28,5 +29,14 @@ dnd runs a headless browser that logs in to the world as the user `dnd-sync`, so
 
 ## How it talks to dnd
 One WebSocket, JSON frames. The module sends `hello` with the token, then answers dnd's `op` frames (`get`, `list`, `create`, `update`, `delete`, `upload`, `info`) and sends an `event` for each create, update or delete of an allowed type. Changes the module makes for dnd carry dnd's op id, so dnd recognises its own echoes. dnd refuses a bad token (4401), a world not linked to the token's campaign (4409) and unsupported Foundry versions (4426); the module then stops retrying and shows why. Otherwise it reconnects with backoff from 1 to 60 seconds.
+
+### Character actors (D&D Beyond)
+Four more ops let dnd keep character actors in step with D&D Beyond through ddb-importer. They reach only world `Actor` documents of type `character`; the allow-list above is unchanged, and actor changes are not reported back as events.
+- `ddb.configure {cookie, proxyUrl}`: in this client only, ddb-importer's `cobalt-cookie`, `cobalt-cookie-local`, `custom-proxy`, `api-endpoint` and `beta-key` settings are answered from memory (the cookie, false, true, the proxy address, empty). Nothing is saved: those are world settings, and saving them would put the cookie in the world's data and point every client at dnd's proxy. A reload forgets them, so dnd sends this at every bridge session start. The cookie is never logged and is taken out of import errors.
+- `actor.import {ddbCharacterId, actorUuid?, folderName, ownership}`: re-imports the actor at `actorUuid` when it still exists (wherever it was moved or however renamed; it must be linked to the same D&D Beyond character), else imports a new one into the folder path (e.g. `dnd/Characters`, created if missing; a failed import deletes the half-made actor). Then sets `ownership` exactly as given and answers the actor payload. Needs ddb-importer active and `ddb.configure` run in this client.
+- `actor.read {actorUuid}`: the actor payload.
+- `actor.patch {actorUuid, state}`: writes play state only: HP and temporary HP, death saves, inspiration, exhaustion, spell slots (`max − used` per level and pact), item uses (`system.uses.spent`, matched by `flags.ddbimporter.id`), and the D&D Beyond conditions as status effects (others, such as Dead, are left alone). Any other key is ignored.
+
+The actor payload is `{uuid, name, type, system, ownership, items: [{id, name, type, system, labels, flags: {ddbimporter}, activities}]}`, read from the prepared actor so derived values (AC, skill totals, save values, spell DC, class spellcasting) are included. Each activity is `{id, type, name, activation, save: {ability, dc: {value}}, attack: {ability, bonus, toHit, type}, damage: {parts: [{formula, types}]}, healing, uses, labels}` (`save`, `attack`, `healing` null when the activity has none).
 
 Uploads are confined to `worlds/<world>/dnd/` and to JPEG, PNG, WebP, GIF and AVIF images, and only world documents are reachable, never compendiums. If another client of the same world connects, dnd closes the older socket (4410) and that client stays quiet until its role changes; within one browser profile only one tab connects.

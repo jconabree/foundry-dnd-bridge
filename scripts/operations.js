@@ -2,21 +2,8 @@ import logger from './logger.js';
 import { worldId } from './constants.js';
 import { documentTypesOf, firstDisallowed } from './allow-list.js';
 
-class OpError extends Error {}
-
-const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
-const isString = (value) => typeof value === 'string' && value.length > 0;
-
-function requireArgs(args, shape) {
-    if (!isObject(args)) throw new OpError('args must be an object');
-    for (const [key, check] of Object.entries(shape)) {
-        const isOptional = key.endsWith('?');
-        const name = isOptional ? key.slice(0, -1) : key;
-        if (isOptional && args[name] === undefined) continue;
-        if (!check(args[name])) throw new OpError(`bad argument: ${name}`);
-    }
-    return args;
-}
+import { OpError, isObject, isString, requireArgs } from './args.js';
+import { ACTOR_OPS } from './actors.js';
 
 function requireAllowed(types, allowList) {
     const denied = firstDisallowed(types, allowList);
@@ -172,6 +159,8 @@ const OPS = {
     info(_args, { info }) {
         return info();
     },
+
+    ...ACTOR_OPS,
 };
 
 /**

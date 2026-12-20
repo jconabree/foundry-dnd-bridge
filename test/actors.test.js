@@ -1,0 +1,648 @@
+import { test, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { handleOp } from '../scripts/operations.js';
+import { toPlain } from '../scripts/plain.js';
+import logger from '../scripts/logger.js';
+
+const ALLOWED = ['JournalEntry', 'JournalEntryPage', 'Folder'];
+const COOKIE = 'secret-cobalt-value';
+const PROXY = 'http://ddb-proxy:3000';
+const saved = { game: globalThis.game, foundry: globalThis.foundry, CONFIG: globalThis.CONFIG };
+let calls;
+let actors;
+let folders;
+let ddbModule;
+let importResult;
+let notifierError;
+
+class Document {}
+class DataModel {
+    get schema() {
+        throw new Error('the base schema must not be walked');
+    }
+}
+class FakeCollection extends Map {
+    *[Symbol.iterator]() {
+        yield* this.values();
+    }
+}
+
+class AbilityData extends DataModel {
+    constructor(value) {
+        super();
+        this.value = value;
+    }
+    get mod() {
+        return Math.floor((this.value - 10) / 2);
+    }
+}
+
+class FakeItem extends Document {
+    constructor(id, fields) {
+        super();
+        Object.assign(this, { documentName: 'Item', id, ...fields });
+    }
+}
+
+class FakeActor extends Document {
+    constructor(id, { type = 'character', name = 'Hero', folder = null, characterId = 42 } = {}) {
+        super();
+        this.documentName = 'Actor';
+        this.id = id;
+        this.uuid = `Actor.${id}`;
+        this.type = type;
+        this.name = name;
+        this.folder = folder;
+        this.flags = characterId ? { ddbimporter: { dndbeyond: { characterId } } } : {};
+        this.ownership = { default: 0 };
+        this.statuses = new Set(['prone', 'dead']);
+        this.system = {
+            abilities: { str: new AbilityData(14) },
+            attributes: { ac: { value: 15 }, hp: { value: 9, max: 20, temp: 0 } },
+            spells: {
+                spell1: { value: 4, max: 4 },
+                spell2: { value: 2, max: 3 },
+                pact: { max: 2 },
+            },
+            parent: this,
+        };
+        this.items = new FakeCollection();
+        actors.set(id, this);
+    }
+    async update(data, options) {
+        calls.push(['update', this.uuid, data, options]);
+        return this;
+    }
+    async delete(options) {
+        calls.push(['delete', this.uuid, options]);
+        actors.delete(this.id);
+        return this;
+    }
+    async updateEmbeddedDocuments(name, updates, options) {
+        calls.push(['updateEmbedded', this.uuid, name, updates, options]);
+        return [];
+    }
+    async toggleStatusEffect(id, options) {
+        calls.push(['toggle', this.uuid, id, options]);
+        return true;
+    }
+}
+
+function addFolder(id, name, parent = null, type = 'Actor') {
+    const folder = { documentName: 'Folder', id, name, type, folder: parent };
+    folders.set(id, folder);
+    return folder;
+}
+
+const parseUuid = (uuid) => {
+    const parts = uuid.split('.');
+    if (parts[0] === 'Compendium')
+        return {
+            collection: 'pack',
+            primaryType: parts[3],
+            documentType: parts.at(-2),
+            embedded: [],
+        };
+    return { primaryType: parts[0], documentType: parts.at(-2), embedded: parts.slice(2) };
+};
+
+beforeEach(() => {
+    calls = [];
+    actors = new FakeCollection();
+    folders = new FakeCollection();
+    importResult = true;
+    notifierError = null;
+    const api = {
+        importCharacterById: async (id, notifier, folderId) => {
+            calls.push(['importById', id, folderId]);
+            new FakeActor('fresh', {
+                name: 'New Actor',
+                folder: folderId,
+                characterId: id,
+            });
+            if (notifierError) notifier(notifierError, { isError: true });
+            return importResult;
+        },
+        importCharacter: async ({ actor, notifier }) => {
+            calls.push(['import', actor.uuid, typeof notifier]);
+            return importResult;
+        },
+    };
+    ddbModule = { active: true, api };
+    globalThis.foundry = {
+        abstract: { Document, DataModel },
+        utils: {
+            parseUuid,
+            fromUuid: async (uuid) => {
+                const [type, id, ...rest] = uuid.split('.');
+                return type === 'Actor' && rest.length === 0 ? (actors.get(id) ?? null) : null;
+            },
+        },
+    };
+    globalThis.CONFIG = {
+        Folder: {
+            documentClass: {
+                create: async (data, options) => {
+                    calls.push(['createFolder', data, options]);
+                    const parent = data.folder ? folders.get(data.folder) : null;
+                    return addFolder(`f${folders.size + 1}`, data.name, parent, data.type);
+                },
+            },
+        },
+        statusEffects: ['blinded', 'poisoned', 'prone', 'dead', 'exhaustion'].map((id) => ({ id })),
+    };
+    globalThis.game = {
+        world: { id: 'w' },
+        actors,
+        folders,
+        modules: new Map([['ddb-importer', ddbModule]]),
+        settings: {
+            get: (namespace, key) => `stored:${namespace}/${key}`,
+            set: async (...args) => calls.push(['settings.set', ...args]),
+        },
+    };
+});
+
+afterEach(() => {
+    Object.assign(globalThis, saved);
+});
+
+const op = (name, args, id = 'op1') =>
+    handleOp({ type: 'op', id, op: name, args }, { allowList: ALLOWED });
+const configure = () => op('ddb.configure', { cookie: COOKIE, proxyUrl: PROXY }, 'cfg');
+const importArgs = (extra = {}) => ({
+    ddbCharacterId: 42,
+    folderName: 'dnd/Characters',
+    ownership: { default: 0, u1: 3 },
+    ...extra,
+});
+const withoutConfigure = (list) => list.filter(([name]) => name !== 'settings.set');
+
+// ---- toPlain -------------------------------------------------------------------------------
+
+test('toPlain keeps getter-derived values and skips functions, documents and the base model', () => {
+    const plain = toPlain({
+        ability: new AbilityData(15),
+        method: () => 1,
+        owner: new Document(),
+        missing: undefined,
+        _private: 1,
+        notANumber: Number.NaN,
+    });
+    assert.deepEqual(plain, { ability: { value: 15, mod: 2 }, notANumber: null });
+});
+
+test('toPlain turns a Map or Collection into an object and a Set into an array', () => {
+    const items = new FakeCollection([
+        ['a', { n: 1 }],
+        ['b', { n: 2 }],
+    ]);
+    assert.deepEqual(toPlain({ items, types: new Set(['fire', 'cold']) }), {
+        items: { a: { n: 1 }, b: { n: 2 } },
+        types: ['fire', 'cold'],
+    });
+});
+
+test('toPlain stops at cycles and at the depth limit, and survives throwing getters', () => {
+    const node = { name: 'root' };
+    node.self = node;
+    Object.defineProperty(node, 'broken', {
+        enumerable: true,
+        get() {
+            throw new Error('boom');
+        },
+    });
+    assert.deepEqual(toPlain(node), { name: 'root' });
+    let deep = { leaf: true };
+    for (let i = 0; i < 50; i += 1) deep = { next: deep };
+    assert.doesNotThrow(() => JSON.stringify(toPlain(deep)));
+});
+
+// ---- ddb.configure -------------------------------------------------------------------------
+
+test('configure overrides ddb-importer settings in memory, never saves or logs them', async () => {
+    const logged = [];
+    const spies = {};
+    for (const level of ['warn', 'error']) {
+        spies[level] = logger[level];
+        logger[level] = (...args) => logged.push(args);
+    }
+    try {
+        assert.deepEqual((await configure()).data, { ok: true });
+        await configure();
+    } finally {
+        Object.assign(logger, spies);
+    }
+    assert.equal(JSON.stringify(logged).includes(COOKIE), false);
+    const get = (key) => globalThis.game.settings.get('ddb-importer', key);
+    assert.equal(get('cobalt-cookie'), COOKIE);
+    assert.equal(get('cobalt-cookie-local'), false);
+    assert.equal(get('custom-proxy'), true);
+    assert.equal(get('api-endpoint'), PROXY);
+    assert.equal(get('beta-key'), '');
+    assert.equal(get('patreon-tier'), 'stored:ddb-importer/patreon-tier');
+    assert.equal(
+        globalThis.game.settings.get('core', 'cobalt-cookie'),
+        'stored:core/cobalt-cookie',
+    );
+    assert.deepEqual(calls, []);
+});
+
+test('a second configure replaces the values', async () => {
+    await configure();
+    await op('ddb.configure', { cookie: 'other', proxyUrl: 'http://elsewhere:3000' });
+    assert.equal(globalThis.game.settings.get('ddb-importer', 'cobalt-cookie'), 'other');
+    assert.equal(
+        globalThis.game.settings.get('ddb-importer', 'api-endpoint'),
+        'http://elsewhere:3000',
+    );
+});
+
+test('configure refuses a non-http proxy address without echoing the cookie', async () => {
+    const result = await op('ddb.configure', { cookie: COOKIE, proxyUrl: 'javascript:alert(1)' });
+    assert.equal(result.ok, false);
+    assert.equal(result.error.includes(COOKIE), false);
+    assert.equal(
+        globalThis.game.settings.get('ddb-importer', 'cobalt-cookie'),
+        'stored:ddb-importer/cobalt-cookie',
+    );
+});
+
+// ---- actor.import --------------------------------------------------------------------------
+
+test('import calls importCharacterById for a new actor and puts it in the folder', async () => {
+    addFolder('fd', 'dnd');
+    await configure();
+    const result = await op('actor.import', importArgs());
+    assert.equal(result.ok, true, result.error);
+    assert.deepEqual(calls, [
+        ['createFolder', { name: 'Characters', type: 'Actor', folder: 'fd' }, { dndOp: 'op1' }],
+        ['importById', 42, 'f2'],
+        [
+            'update',
+            'Actor.fresh',
+            { ownership: { default: 0, u1: 3 } },
+            { dndOp: 'op1', recursive: false },
+        ],
+    ]);
+    assert.equal(result.data.uuid, 'Actor.fresh');
+});
+
+test('import creates the whole folder path when missing and ignores folders of other types', async () => {
+    addFolder('fj', 'dnd', null, 'JournalEntry');
+    await configure();
+    await op('actor.import', importArgs());
+    assert.deepEqual(
+        calls.filter(([name]) => name === 'createFolder').map(([, data]) => data),
+        [
+            { name: 'dnd', type: 'Actor', folder: null },
+            { name: 'Characters', type: 'Actor', folder: 'f2' },
+        ],
+    );
+});
+
+test('import reuses an existing actor uuid, whatever its folder or name', async () => {
+    new FakeActor('a1', { name: 'Renamed', folder: 'elsewhere' });
+    await configure();
+    const result = await op('actor.import', importArgs({ actorUuid: 'Actor.a1' }));
+    assert.equal(result.ok, true, result.error);
+    assert.deepEqual(calls, [
+        ['import', 'Actor.a1', 'function'],
+        [
+            'update',
+            'Actor.a1',
+            { ownership: { default: 0, u1: 3 } },
+            { dndOp: 'op1', recursive: false },
+        ],
+    ]);
+    assert.equal(result.data.uuid, 'Actor.a1');
+});
+
+test('import falls back to a new actor when the uuid no longer resolves', async () => {
+    await configure();
+    const result = await op('actor.import', importArgs({ actorUuid: 'Actor.gone' }));
+    assert.equal(result.ok, true, result.error);
+    assert.equal(result.data.uuid, 'Actor.fresh');
+    assert.ok(calls.some(([name]) => name === 'importById'));
+});
+
+for (const [label, uuid, error] of [
+    ['an npc', 'Actor.n1', 'not a character: Actor.n1'],
+    [
+        "another world's (compendium) uuid",
+        'Compendium.x.y.Actor.a1',
+        'only world actors are allowed',
+    ],
+    ['an embedded uuid', 'Actor.a1.Item.i1', 'only world actors are allowed'],
+    ['a journal uuid', 'JournalEntry.j1', 'only world actors are allowed'],
+]) {
+    test(`import refuses ${label}`, async () => {
+        new FakeActor('n1', { type: 'npc' });
+        new FakeActor('a1');
+        await configure();
+        const result = await op('actor.import', importArgs({ actorUuid: uuid }));
+        assert.deepEqual([result.ok, result.error], [false, error]);
+        assert.deepEqual(calls, []);
+    });
+}
+
+test('import refuses an actor linked to another D&D Beyond character', async () => {
+    new FakeActor('a1', { characterId: 7 });
+    await configure();
+    const result = await op('actor.import', importArgs({ actorUuid: 'Actor.a1' }));
+    assert.equal(result.ok, false);
+    assert.match(result.error, /linked to D&D Beyond character 7/);
+    assert.deepEqual(calls, []);
+});
+
+test('import without ddb-importer errors', async () => {
+    await configure();
+    ddbModule.active = false;
+    assert.equal((await op('actor.import', importArgs())).error, 'ddb-importer not active');
+    globalThis.game.modules.delete('ddb-importer');
+    assert.equal((await op('actor.import', importArgs())).error, 'ddb-importer not active');
+    assert.deepEqual(calls, []);
+});
+
+test('import refuses until configure ran in this client', async () => {
+    const result = await op('actor.import', importArgs());
+    assert.equal(result.error, 'ddb not configured');
+    assert.deepEqual(calls, []);
+});
+
+test('import validates its args', async () => {
+    await configure();
+    for (const bad of [
+        { ddbCharacterId: '42' },
+        { ddbCharacterId: 0 },
+        { folderName: 'dnd//Characters' },
+        { ownership: { u1: 3 } },
+        { ownership: { default: 9 } },
+    ]) {
+        const result = await op('actor.import', importArgs(bad));
+        assert.equal(result.ok, false, JSON.stringify(bad));
+    }
+    assert.deepEqual(calls, []);
+});
+
+test('a failed import deletes the half-made actor and reports ddb-importer’s message', async () => {
+    importResult = false;
+    notifierError = 'Character is private';
+    await configure();
+    const result = await op('actor.import', importArgs());
+    assert.deepEqual(
+        [result.ok, result.error],
+        [false, 'ddb-importer import failed: Character is private'],
+    );
+    assert.deepEqual(
+        withoutConfigure(calls).filter(([name]) => name !== 'createFolder'),
+        [
+            ['importById', 42, 'f2'],
+            ['delete', 'Actor.fresh', { dndOp: 'op1' }],
+        ],
+    );
+    assert.equal(actors.has('fresh'), false);
+});
+
+test('import errors never carry the cookie', async () => {
+    await configure();
+    importResult = false;
+    notifierError = `Error retrieving Character: cobalt ${COOKIE} rejected`;
+    const echoed = await op('actor.import', importArgs());
+    assert.equal(
+        echoed.error,
+        'ddb-importer import failed: Error retrieving Character: cobalt [cookie] rejected',
+    );
+    ddbModule.api.importCharacterById = async () => {
+        throw new Error(`fetch failed for ${COOKIE}`);
+    };
+    const thrown = await op('actor.import', importArgs());
+    assert.equal(thrown.error, 'ddb-importer import failed: fetch failed for [cookie]');
+});
+
+// ---- actor.read ----------------------------------------------------------------------------
+
+function sheetActor() {
+    const actor = new FakeActor('a1');
+    const activities = new FakeCollection([
+        [
+            'act1',
+            {
+                documentName: 'Activity',
+                id: 'act1',
+                type: 'attack',
+                name: 'Strike',
+                activation: { type: 'action', value: 1 },
+                attack: { ability: 'str', bonus: '', type: { value: 'melee' } },
+                damage: {
+                    parts: [
+                        {
+                            get formula() {
+                                return '1d8 + 2';
+                            },
+                            types: new Set(['slashing']),
+                        },
+                    ],
+                },
+                uses: { spent: 0, max: '' },
+                labels: { toHit: '+5', damage: '1d8 + 2' },
+                item: null,
+            },
+        ],
+        [
+            'act2',
+            {
+                id: 'act2',
+                type: 'save',
+                name: 'Breath',
+                activation: { type: 'action' },
+                save: { ability: new Set(['dex']), dc: { value: 13, formula: '' } },
+                damage: { parts: [] },
+                labels: {},
+            },
+        ],
+    ]);
+    activities.get('act1').item = actor;
+    actor.items.set(
+        'i1',
+        new FakeItem('i1', {
+            name: 'Longsword',
+            type: 'weapon',
+            flags: { ddbimporter: { id: 900, dndbeyond: {} }, other: { secret: 1 } },
+            labels: { attacks: [{ toHit: '+5' }] },
+            system: { quantity: 1, uses: { spent: 0, max: 3 }, activities },
+        }),
+    );
+    actor.items.set(
+        'c1',
+        new FakeItem('c1', {
+            name: 'Wizard',
+            type: 'class',
+            flags: { ddbimporter: { id: 901 } },
+            system: {
+                levels: 5,
+                spellcasting: { progression: 'full', ability: 'int', save: 14, attack: 6 },
+            },
+        }),
+    );
+    return actor;
+}
+
+test('read returns the prepared actor with items, labels, ddbimporter flags and activities', async () => {
+    sheetActor();
+    const result = await op('actor.read', { actorUuid: 'Actor.a1' });
+    assert.equal(result.ok, true, result.error);
+    const payload = result.data;
+    assert.deepEqual(Object.keys(payload).sort(), [
+        'items',
+        'name',
+        'ownership',
+        'system',
+        'type',
+        'uuid',
+    ]);
+    assert.deepEqual(payload.system.abilities.str, { value: 14, mod: 2 });
+    assert.equal(payload.system.attributes.ac.value, 15);
+    assert.equal('parent' in payload.system, false);
+    const [sword, wizard] = payload.items;
+    assert.deepEqual(Object.keys(sword).sort(), [
+        'activities',
+        'flags',
+        'id',
+        'labels',
+        'name',
+        'system',
+        'type',
+    ]);
+    assert.deepEqual(sword.flags, { ddbimporter: { id: 900, dndbeyond: {} } });
+    assert.deepEqual(sword.labels, { attacks: [{ toHit: '+5' }] });
+    assert.equal('activities' in sword.system, false);
+    assert.deepEqual(sword.activities, [
+        {
+            id: 'act1',
+            type: 'attack',
+            name: 'Strike',
+            activation: { type: 'action', value: 1 },
+            save: null,
+            attack: { ability: 'str', bonus: '', toHit: '+5', type: { value: 'melee' } },
+            damage: { parts: [{ formula: '1d8 + 2', types: ['slashing'] }] },
+            healing: null,
+            uses: { spent: 0, max: '' },
+            labels: { toHit: '+5', damage: '1d8 + 2' },
+        },
+        {
+            id: 'act2',
+            type: 'save',
+            name: 'Breath',
+            activation: { type: 'action' },
+            save: { ability: ['dex'], dc: { value: 13 } },
+            attack: null,
+            damage: { parts: [] },
+            healing: null,
+            uses: null,
+            labels: {},
+        },
+    ]);
+    assert.deepEqual(wizard.system.spellcasting, {
+        progression: 'full',
+        ability: 'int',
+        save: 14,
+        attack: 6,
+    });
+    assert.deepEqual(wizard.activities, []);
+    assert.doesNotThrow(() => JSON.stringify(payload));
+});
+
+test('read refuses an npc and reports a missing actor', async () => {
+    new FakeActor('n1', { type: 'npc' });
+    assert.equal(
+        (await op('actor.read', { actorUuid: 'Actor.n1' })).error,
+        'not a character: Actor.n1',
+    );
+    assert.equal((await op('actor.read', { actorUuid: 'Actor.zz' })).error, 'not found: Actor.zz');
+});
+
+// ---- actor.patch ---------------------------------------------------------------------------
+
+const STATE = {
+    hp_current: 12,
+    hp_temp: 3,
+    death_saves: { success: 1, failure: 2 },
+    inspiration: true,
+    exhaustion: 2,
+    conditions: ['poisoned', 'exhaustion', 'not-a-condition'],
+    slots_used: { 1: 1, 2: 5, pact: 1, 9: 1 },
+    uses: { 900: 2, 12345: 1 },
+};
+
+test('patch writes only state fields', async () => {
+    sheetActor();
+    const result = await op('actor.patch', {
+        actorUuid: 'Actor.a1',
+        state: { ...STATE, system: { abilities: { str: { value: 30 } } }, name: 'Hacked' },
+    });
+    assert.deepEqual(result.data, { ok: true });
+    assert.deepEqual(calls, [
+        [
+            'update',
+            'Actor.a1',
+            {
+                'system.attributes.hp.value': 12,
+                'system.attributes.hp.temp': 3,
+                'system.attributes.death.success': 1,
+                'system.attributes.death.failure': 2,
+                'system.attributes.inspiration': true,
+                'system.attributes.exhaustion': 2,
+                'system.spells.spell1.value': 3,
+                'system.spells.spell2.value': 0,
+                'system.spells.pact.value': 1,
+            },
+            { dndOp: 'op1' },
+        ],
+        [
+            'updateEmbedded',
+            'Actor.a1',
+            'Item',
+            [{ _id: 'i1', 'system.uses.spent': 2 }],
+            { dndOp: 'op1' },
+        ],
+        ['toggle', 'Actor.a1', 'poisoned', { active: true }],
+        ['toggle', 'Actor.a1', 'prone', { active: false }],
+    ]);
+});
+
+test('patch leaves hp alone when the current hp is unknown', async () => {
+    sheetActor();
+    await op('actor.patch', {
+        actorUuid: 'Actor.a1',
+        state: { hp_current: null, conditions: ['prone'] },
+    });
+    assert.deepEqual(calls, []);
+});
+
+test('patch refuses a malformed state and writes nothing', async () => {
+    sheetActor();
+    for (const state of [
+        { hp_temp: -1 },
+        { exhaustion: 7 },
+        { inspiration: 'yes' },
+        { death_saves: { success: 4 } },
+        { conditions: 'poisoned' },
+        { slots_used: { 1: -1 } },
+        { uses: { 900: 1.5 } },
+    ]) {
+        const result = await op('actor.patch', { actorUuid: 'Actor.a1', state });
+        assert.equal(result.ok, false, JSON.stringify(state));
+    }
+    assert.deepEqual(calls, []);
+});
+
+test('patch refuses an npc or a compendium uuid', async () => {
+    new FakeActor('n1', { type: 'npc' });
+    assert.equal((await op('actor.patch', { actorUuid: 'Actor.n1', state: {} })).ok, false);
+    assert.equal(
+        (await op('actor.patch', { actorUuid: 'Compendium.x.y.Actor.a1', state: {} })).ok,
+        false,
+    );
+    assert.deepEqual(calls, []);
+});
