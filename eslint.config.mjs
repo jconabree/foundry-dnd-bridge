@@ -1,10 +1,12 @@
-// SYNCED COPY: identical in foundry-getting-lost, foundry-rotate-scene, foundry-wled.
-// Change all copies together (see .claude/rules/git-workflow.md).
-import { existsSync } from 'node:fs';
+// Managed by jconabree/foundry-standards. Edit there, then run tools/sync. Do not edit this copy.
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import js from '@eslint/js';
 import globals from 'globals';
 import eslintComments from '@eslint-community/eslint-plugin-eslint-comments';
+import n from 'eslint-plugin-n';
+import regexp from 'eslint-plugin-regexp';
+import unicorn from 'eslint-plugin-unicorn';
 
 // Every JS/MJS/CJS file in the repo is linted (ignores below exclude dist/ and node_modules/).
 // scripts/**/*.js is browser + Foundry code; every other JS file is Node tooling.
@@ -14,9 +16,34 @@ const NODE_ESM_FILES = ['**/*.mjs', '**/*.js'];
 const NODE_CJS_FILES = ['**/*.cjs'];
 const NODE_FILES = [...NODE_ESM_FILES, ...NODE_CJS_FILES];
 
-// TypeScript rules are enabled only when a tsconfig.json sits next to this config.
-// typescript-eslint is imported lazily so JS-only repos do not need it installed.
-const hasTypeScript = existsSync(new URL('./tsconfig.json', import.meta.url));
+const configDir = fileURLToPath(new URL('.', import.meta.url));
+
+// Mode, chosen once at load time:
+//   ts       tsconfig.json exists and src/ holds a .ts file: strict type-checked rules on src/**/*.ts.
+//   typed-js tsconfig.json has "checkJs": true (comments ignored): type-checked rules on scripts/**/*.js.
+//   js       otherwise.
+// typescript-eslint is imported lazily so JS-only repos do not need it installed. The specifier is
+// a variable so n/no-missing-import does not flag it in repos that omit the package.
+const TYPESCRIPT_ESLINT = 'typescript-eslint';
+const tsconfigPath = new URL('tsconfig.json', import.meta.url);
+const hasTsconfig = existsSync(tsconfigPath);
+
+const hasTsSources = (dir) => {
+    return (
+        existsSync(dir) &&
+        readdirSync(dir, { recursive: true }).some((entry) => String(entry).endsWith('.ts'))
+    );
+};
+
+const stripJsonComments = (text) =>
+    text.replaceAll(/\/\*[\s\S]*?\*\//g, '').replaceAll(/^\s*\/\/.*$/gm, '');
+
+const mode = (() => {
+    if (!hasTsconfig) return 'js';
+    if (hasTsSources(new URL('src', import.meta.url))) return 'ts';
+    const text = stripJsonComments(readFileSync(tsconfigPath, 'utf8'));
+    return /"checkJs"\s*:\s*true/.test(text) ? 'typed-js' : 'js';
+})();
 
 const FOUNDRY_GLOBALS = Object.fromEntries(
     [
@@ -119,12 +146,55 @@ const sharedRules = {
     '@eslint-community/eslint-comments/no-unlimited-disable': 'error',
 };
 
+const UNICORN_OFF = {
+    // Kebab-case is not enforced; Foundry module files follow the Foundry/ES class naming.
+    'unicorn/filename-case': 'off',
+    // Foundry's API uses short names (doc, ctx, el, evt); renaming them hurts readability.
+    'unicorn/prevent-abbreviations': 'off',
+    // name-replacements is the successor of prevent-abbreviations in unicorn 81; same reason.
+    'unicorn/name-replacements': 'off',
+    // Foundry's API returns and accepts null (e.g. game.user, document fields).
+    'unicorn/no-null': 'off',
+    // reduce is acceptable for small accumulations.
+    'unicorn/no-array-reduce': 'off',
+    // Passing named callbacks (map(Number), filter(Boolean)) is clear enough.
+    'unicorn/no-array-callback-reference': 'off',
+    // Foundry code uses window/globalThis deliberately; window is clearer for browser-only code.
+    'unicorn/prefer-global-this': 'off',
+    // The repos use conventional ` * ` JSDoc blocks; the autofix rewrote every doc comment.
+    'unicorn/no-asterisk-prefix-in-documentation-comments': 'off',
+    // Selectors are built from module constants; the autofix inserts the browser-only CSS global into Node-tested code.
+    'unicorn/require-css-escape': 'off',
+};
+
+const ALL_CODE_FILES = ['**/*.js', '**/*.mjs', '**/*.cjs', ...TS_FILES];
+
 const config = [
     { ignores: ['dist/', 'node_modules/'] },
     { linterOptions: { reportUnusedDisableDirectives: 'error' } },
     {
         ...js.configs.recommended,
         files: ['**/*.js', '**/*.mjs', '**/*.cjs'],
+    },
+    { ...regexp.configs['flat/recommended'], files: ALL_CODE_FILES },
+    { ...unicorn.configs.recommended, files: ALL_CODE_FILES },
+    { files: ALL_CODE_FILES, rules: UNICORN_OFF },
+    {
+        ...n.configs['flat/recommended-module'],
+        files: NODE_ESM_FILES,
+        ignores: JS_FILES,
+    },
+    { ...n.configs['flat/recommended-script'], files: NODE_CJS_FILES },
+    // Tests import build output (../dist/...) that does not exist at lint time; `node --test` fails on a missing import anyway.
+    { files: ['test/**'], rules: { 'n/no-missing-import': 'off' } },
+    {
+        files: ['test/**'],
+        rules: {
+            // Tests reset fixtures in beforeEach by reassigning top-level lets.
+            'unicorn/no-top-level-assignment-in-function': 'off',
+            // Tests mock Foundry globals such as globalThis.game.
+            'unicorn/no-global-object-property-assignment': 'off',
+        },
     },
     {
         files: JS_FILES,
@@ -156,21 +226,17 @@ const config = [
     },
 ];
 
-if (hasTypeScript) {
-    const { default: tseslint } = await import('typescript-eslint');
+if (mode === 'ts') {
+    const { default: tseslint } = await import(TYPESCRIPT_ESLINT);
     config.push(
         { ...js.configs.recommended, files: TS_FILES },
-        ...tseslint.configs.recommendedTypeChecked.map((entry) => ({
-            ...entry,
-            files: TS_FILES,
-        })),
+        ...[...tseslint.configs.strictTypeChecked, ...tseslint.configs.stylisticTypeChecked].map(
+            (entry) => ({ ...entry, files: TS_FILES }),
+        ),
         {
             files: TS_FILES,
             languageOptions: {
-                parserOptions: {
-                    projectService: true,
-                    tsconfigRootDir: fileURLToPath(new URL('.', import.meta.url)),
-                },
+                parserOptions: { projectService: true, tsconfigRootDir: configDir },
             },
             rules: {
                 'no-unused-vars': 'off',
@@ -178,10 +244,32 @@ if (hasTypeScript) {
             },
         },
     );
+} else if (mode === 'typed-js') {
+    const { default: tseslint } = await import(TYPESCRIPT_ESLINT);
+    config.push(
+        ...tseslint.configs.recommendedTypeChecked.map((entry) => ({
+            ...entry,
+            files: JS_FILES,
+        })),
+        {
+            files: JS_FILES,
+            languageOptions: {
+                parserOptions: { projectService: true, tsconfigRootDir: configDir },
+            },
+            rules: {
+                // Foundry globals and APIs are untyped in plain JS; unsafe-* rules would flag all of it.
+                '@typescript-eslint/no-unsafe-assignment': 'off',
+                '@typescript-eslint/no-unsafe-member-access': 'off',
+                '@typescript-eslint/no-unsafe-call': 'off',
+                '@typescript-eslint/no-unsafe-return': 'off',
+                '@typescript-eslint/no-unsafe-argument': 'off',
+            },
+        },
+    );
 }
 
 config.push({
-    files: [...NODE_FILES, ...(hasTypeScript ? TS_FILES : [])],
+    files: [...NODE_FILES, ...(mode === 'ts' ? TS_FILES : [])],
     plugins: { '@eslint-community/eslint-comments': eslintComments },
     rules: sharedRules,
 });
