@@ -22,7 +22,7 @@ No build step; edit files in place.
 - `scripts/connection.js`: `Connection`: hello, ping every 30 s, backoff 1-60 s, stops on 4401/4409/4426 (with an error) and 4410 (superseded, quietly); drops a socket that answers none of three pings. Never logs frames (hello holds the token).
 - `scripts/operations.js`: `handleOp()` answers dnd's ops; validates args, the allow-list (`scripts/allow-list.js`), world-only uuids and uploads (images only, under `worlds/<world>/dnd/`); ops without a string id are dropped; writes pass `{dndOp: <op id>}`.
 - `scripts/args.js`: `OpError` and `requireArgs()`, shared by the op handlers.
-- `scripts/actors.js`: the character actor ops (`actor.import`, `actor.read`, `actor.patch`, `ddb.configure`), outside the allow-list: world `character` actors only. `configureDdb()` answers ddb-importer's cookie/proxy settings from memory by wrapping this client's `game.settings.get` (never saved; see README).
+- `scripts/actors.js`: the character actor ops (`actor.import`, `actor.read`, `actor.patch`, `ddb.configure`), outside the allow-list: world `character` actors only. `configureDdb()` answers ddb-importer's cookie/proxy settings from memory by wrapping this client's `game.settings.get` (owner-approved patch exception; never saved; see README). Writes and configure run only in the bridge user's client.
 - `scripts/plain.js`: `toPlain()`, JSON-safe data from prepared Foundry objects (own keys plus subclass getters, cycle and depth guards).
 - `scripts/relay.js`: `Relay` turns `create/update/delete<Type>` hooks of allowed types into event frames, queued until `welcome`.
 - `scripts/info.js`: the hello `info`.

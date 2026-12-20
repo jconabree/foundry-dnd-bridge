@@ -1,7 +1,22 @@
 import { OpError, isObject, isString, requireArgs } from './args.js';
 import { documentTypesOf } from './allow-list.js';
-import { DDB_CONDITIONS, DDB_IMPORTER_ID } from './constants.js';
+import { DDB_CONDITIONS, DDB_IMPORTER_ID, SETTINGS } from './constants.js';
 import { toPlain } from './plain.js';
+import { getSetting } from './settings.js';
+
+/**
+ * Writes and ddb-importer's settings override run only in the bridge user's client (normally
+ * the headless dnd-sync). When that user is offline the bridge falls back to a person's GM
+ * browser, whose own ddb-importer must keep its own settings: its settings form would show the
+ * overridden values and could save the cookie into the world.
+ */
+function requireBridgeUser() {
+    const name = getSetting(SETTINGS.BRIDGE_USER);
+    const bridgeUser = name ? game.users.getName(name) : null;
+    if (!bridgeUser || bridgeUser.id !== game.user?.id) {
+        throw new OpError('actor ops need the bridge user');
+    }
+}
 
 // ---- ddb-importer settings, overridden in this client's memory only --------------------------
 
@@ -10,8 +25,15 @@ const wrappedSettings = new WeakSet();
 
 /**
  * Answers ddb-importer's cookie and proxy settings from memory in this client. They are world
- * settings: saving them would put the cookie in the world's data and backups and point every
- * client at dnd's private proxy. A later call replaces the values. Never logs them.
+ * settings: saving them would put the cookie in plain text in the world's data and backups and
+ * point every client at dnd's private proxy. A later call replaces the values. Never logs them.
+ *
+ * Exception to the no-monkey-patching rule, approved by the owner on 2026-12-20: this replaces
+ * `get` on this client's `game.settings` instance (not the ClientSettings prototype), because
+ * neither ddb-importer 7.4.3 (its import API takes no cookie or proxy; it reads them through
+ * `game.settings.get`) nor Foundry 14 (no hook on setting reads) offers a way to supply these
+ * keys. It runs only in the bridge user's client (`requireBridgeUser`) and only once dnd sends
+ * `ddb.configure`; a reload removes it.
  * @param {{cookie: string, proxyUrl: string}} config The D&D Beyond cookie and the proxy address.
  */
 export function configureDdb({ cookie, proxyUrl }) {
@@ -193,14 +215,29 @@ async function ensureFolderPath(path, opId) {
 
 const linkedCharacterId = (actor) => actor.flags?.ddbimporter?.dndbeyond?.characterId;
 
-/** Collects ddb-importer's error notices, so a failure can say why. */
-function quietNotifier() {
+const NO_DATA =
+    'no character data (check that the character is public on D&D Beyond and that the D&D Beyond login is valid)';
+
+/**
+ * Runs one ddb-importer import call. ddb-importer 7.4.3 reports a failed fetch only to its log
+ * and returns false, so a failure without a notice gets a hint instead. Never throws.
+ * @returns {Promise<{imported: boolean, failure: string}>} `failure` is redacted.
+ */
+async function runImport(call) {
     const errors = [];
     const notifier = (title, { message = false, isError = false } = {}) => {
-        if (isError) errors.push(withoutCookie(String(message || title)));
+        if (isError) errors.push(String(message || title));
     };
-    return { notifier, failure: () => (errors.length ? `: ${errors.at(-1)}` : '') };
+    let imported = false;
+    try {
+        imported = Boolean(await call(notifier));
+    } catch (error) {
+        errors.push(error instanceof Error ? error.message : String(error));
+    }
+    return { imported, failure: withoutCookie(errors.at(-1) ?? NO_DATA) };
 }
+
+const importFailed = (failure) => new OpError(`ddb-importer import failed: ${failure}`);
 
 async function reimport(api, actor, ddbCharacterId) {
     const linked = linkedCharacterId(actor);
@@ -209,10 +246,10 @@ async function reimport(api, actor, ddbCharacterId) {
             `${actor.uuid} is linked to D&D Beyond character ${linked ?? 'none'}, not ${ddbCharacterId}`,
         );
     }
-    const { notifier, failure } = quietNotifier();
-    if (!(await api.importCharacter({ actor, notifier }))) {
-        throw new OpError(`ddb-importer import failed${failure()}`);
-    }
+    const { imported, failure } = await runImport((notifier) =>
+        api.importCharacter({ actor, notifier }),
+    );
+    if (!imported) throw importFailed(failure);
     return actor;
 }
 
@@ -223,23 +260,15 @@ async function importNew(api, ddbCharacterId, folderName, opId) {
         Array.from(game.actors.values()).filter(
             (actor) => !before.has(actor.id) && Number(linkedCharacterId(actor)) === ddbCharacterId,
         );
-    const { notifier, failure } = quietNotifier();
-    let imported = false;
-    let detail;
-    try {
-        imported = await api.importCharacterById(ddbCharacterId, notifier, folderId);
-        detail = failure();
-    } catch (error) {
-        detail = `: ${withoutCookie(error instanceof Error ? error.message : String(error))}`;
-    }
+    const { imported, failure } = await runImport((notifier) =>
+        api.importCharacterById(ddbCharacterId, notifier, folderId),
+    );
     const [actor] = created();
     if (imported && actor) return actor;
     for (const leftover of created()) await leftover.delete({ dndOp: opId });
-    throw new OpError(
-        imported
-            ? 'ddb-importer finished without creating an actor'
-            : `ddb-importer import failed${detail}`,
-    );
+    throw imported
+        ? new OpError('ddb-importer finished without creating an actor')
+        : importFailed(failure);
 }
 
 // ---- patch -------------------------------------------------------------------------------------
@@ -311,10 +340,16 @@ function usesUpdates(actor, uses) {
                 isObject(item.system?.uses)
             );
         })
-        .map((item) => ({
-            _id: item.id,
-            'system.uses.spent': uses[String(item.flags.ddbimporter.id)],
-        }));
+        .map((item) => {
+            const max = read(() => item.system.uses.max);
+            const used = uses[String(item.flags.ddbimporter.id)];
+            return {
+                _id: item.id,
+                'system.uses.spent': Number.isInteger(max)
+                    ? Math.min(used, Math.max(0, max))
+                    : used,
+            };
+        });
 }
 
 function conditionToggles(actor, conditions) {
@@ -342,6 +377,7 @@ export const ACTOR_OPS = {
             folderName: isFolderPath,
             ownership: isOwnership,
         });
+        requireBridgeUser();
         const api = ddbApi();
         const existing = actorUuid ? await characterByUuid(actorUuid) : null;
         const actor = existing
@@ -358,6 +394,7 @@ export const ACTOR_OPS = {
 
     async 'actor.patch'(args, { opId }) {
         const { actorUuid, state } = requireArgs(args, { actorUuid: isString, state: isObject });
+        requireBridgeUser();
         const actor = await requireCharacter(actorUuid);
         const update = stateUpdate(actor, state);
         const items = usesUpdates(actor, state.uses);
@@ -373,6 +410,7 @@ export const ACTOR_OPS = {
             cookie: isString,
             proxyUrl: (value) => isString(value) && /^https?:\/\/[^\s/]+/.test(value),
         });
+        requireBridgeUser();
         configureDdb({ cookie, proxyUrl });
         return { ok: true };
     },

@@ -14,6 +14,7 @@ let folders;
 let ddbModule;
 let importResult;
 let notifierError;
+let bridgeUserSetting;
 
 class Document {}
 class DataModel {
@@ -112,6 +113,7 @@ beforeEach(() => {
     folders = new FakeCollection();
     importResult = true;
     notifierError = null;
+    bridgeUserSetting = 'dnd-sync';
     const api = {
         importCharacterById: async (id, notifier, folderId) => {
             calls.push(['importById', id, folderId]);
@@ -156,8 +158,13 @@ beforeEach(() => {
         actors,
         folders,
         modules: new Map([['ddb-importer', ddbModule]]),
+        user: { id: 'u-sync', isGM: true },
+        users: { getName: (name) => ({ 'dnd-sync': { id: 'u-sync' }, DM: { id: 'u-dm' } })[name] },
         settings: {
-            get: (namespace, key) => `stored:${namespace}/${key}`,
+            get: (namespace, key) =>
+                namespace === 'foundry-dnd-bridge' && key === 'bridgeUser'
+                    ? bridgeUserSetting
+                    : `stored:${namespace}/${key}`,
             set: async (...args) => calls.push(['settings.set', ...args]),
         },
     };
@@ -385,15 +392,16 @@ test('import validates its args', async () => {
     assert.deepEqual(calls, []);
 });
 
-test('a failed import deletes the half-made actor and reports ddb-importer’s message', async () => {
+const NO_DATA =
+    'ddb-importer import failed: no character data (check that the character is public on D&D Beyond and that the D&D Beyond login is valid)';
+
+test('a failed import deletes the half-made actor and says what to check', async () => {
+    // ddb-importer 7.4.3 reports a failed fetch (private character, expired cookie, proxy error)
+    // only to its own log and returns false: the notifier stays silent.
     importResult = false;
-    notifierError = 'Character is private';
     await configure();
     const result = await op('actor.import', importArgs());
-    assert.deepEqual(
-        [result.ok, result.error],
-        [false, 'ddb-importer import failed: Character is private'],
-    );
+    assert.deepEqual([result.ok, result.error], [false, NO_DATA]);
     assert.deepEqual(
         withoutConfigure(calls).filter(([name]) => name !== 'createFolder'),
         [
@@ -402,6 +410,22 @@ test('a failed import deletes the half-made actor and reports ddb-importer’s m
         ],
     );
     assert.equal(actors.has('fresh'), false);
+});
+
+test('a failed re-import says what to check', async () => {
+    new FakeActor('a1');
+    importResult = false;
+    await configure();
+    const result = await op('actor.import', importArgs({ actorUuid: 'Actor.a1' }));
+    assert.deepEqual([result.ok, result.error], [false, NO_DATA]);
+});
+
+test('a processing error ddb-importer sends to the notifier is reported', async () => {
+    importResult = false;
+    notifierError = 'Failed to parse features';
+    await configure();
+    const result = await op('actor.import', importArgs());
+    assert.equal(result.error, 'ddb-importer import failed: Failed to parse features');
 });
 
 test('import errors never carry the cookie', async () => {
@@ -418,6 +442,45 @@ test('import errors never carry the cookie', async () => {
     };
     const thrown = await op('actor.import', importArgs());
     assert.equal(thrown.error, 'ddb-importer import failed: fetch failed for [cookie]');
+    new FakeActor('a1');
+    ddbModule.api.importCharacter = async () => {
+        throw new Error(`reimport failed for ${COOKIE}`);
+    };
+    const rethrown = await op('actor.import', importArgs({ actorUuid: 'Actor.a1' }));
+    assert.equal(rethrown.error, 'ddb-importer import failed: reimport failed for [cookie]');
+});
+
+// ---- bridge user only ----------------------------------------------------------------------
+
+test('a GM client that is not the bridge user refuses configure, import and patch', async () => {
+    sheetActor();
+    globalThis.game.user = { id: 'u-dm', isGM: true };
+    const refused = [
+        await configure(),
+        await op('actor.import', importArgs({ actorUuid: 'Actor.a1' })),
+        await op('actor.patch', { actorUuid: 'Actor.a1', state: STATE }),
+    ];
+    for (const result of refused) {
+        assert.deepEqual([result.ok, result.error], [false, 'actor ops need the bridge user']);
+    }
+    assert.equal(
+        globalThis.game.settings.get('ddb-importer', 'cobalt-cookie'),
+        'stored:ddb-importer/cobalt-cookie',
+    );
+    assert.equal((await op('actor.read', { actorUuid: 'Actor.a1' })).ok, true);
+    assert.deepEqual(calls, []);
+});
+
+test('without a bridge user set, configure is refused', async () => {
+    bridgeUserSetting = '';
+    assert.equal((await configure()).error, 'actor ops need the bridge user');
+});
+
+test('the bridge user may configure, import and patch', async () => {
+    sheetActor();
+    assert.equal((await configure()).ok, true);
+    assert.equal((await op('actor.import', importArgs({ actorUuid: 'Actor.a1' }))).ok, true);
+    assert.equal((await op('actor.patch', { actorUuid: 'Actor.a1', state: STATE })).ok, true);
 });
 
 // ---- actor.read ----------------------------------------------------------------------------
@@ -572,7 +635,7 @@ const STATE = {
     exhaustion: 2,
     conditions: ['poisoned', 'exhaustion', 'not-a-condition'],
     slots_used: { 1: 1, 2: 5, pact: 1, 9: 1 },
-    uses: { 900: 2, 12345: 1 },
+    uses: { 900: 5, 12345: 1 },
 };
 
 test('patch writes only state fields', async () => {
@@ -603,7 +666,7 @@ test('patch writes only state fields', async () => {
             'updateEmbedded',
             'Actor.a1',
             'Item',
-            [{ _id: 'i1', 'system.uses.spent': 2 }],
+            [{ _id: 'i1', 'system.uses.spent': 3 }],
             { dndOp: 'op1' },
         ],
         ['toggle', 'Actor.a1', 'poisoned', { active: true }],
