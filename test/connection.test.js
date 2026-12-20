@@ -6,12 +6,20 @@ import { Connection } from '../scripts/connection.js';
 class FakeSocket {
     static instances = [];
     static OPEN = 1;
+    #listeners = { open: [], message: [], close: [] };
     constructor(url) {
         this.url = url;
         this.sent = [];
         this.readyState = 0;
         this.closedWith = null;
         FakeSocket.instances.push(this);
+    }
+    #emit(type, event) {
+        const listeners = this.#listeners[type];
+        for (const listener of listeners) listener(event);
+    }
+    addEventListener(type, listener) {
+        this.#listeners[type].push(listener);
     }
     send(text) {
         this.sent.push(JSON.parse(text));
@@ -22,14 +30,16 @@ class FakeSocket {
     }
     serverOpen() {
         this.readyState = 1;
-        this.onopen?.();
+        this.#emit('open', {});
     }
     serverSend(frame) {
-        this.onmessage?.({ data: typeof frame === 'string' ? frame : JSON.stringify(frame) });
+        this.#emit('message', {
+            data: typeof frame === 'string' ? frame : JSON.stringify(frame),
+        });
     }
     serverClose(code) {
         this.readyState = 3;
-        this.onclose?.({ code });
+        this.#emit('close', { code });
     }
 }
 
@@ -42,7 +52,7 @@ const INFO = {
     userId: 'u1',
 };
 let logs;
-const originals = { WebSocket: globalThis.WebSocket, warn: logger.warn, error: logger.error };
+const originals = { WebSocket: WebSocket, warn: logger.warn, error: logger.error };
 
 function connect(overrides = {}) {
     const events = { frames: [], welcome: [], fatal: [], lost: 0 };
@@ -51,9 +61,15 @@ function connect(overrides = {}) {
         token: 'TOKEN-123',
         world: 'my-world',
         info: () => INFO,
-        onFrame: (frame) => events.frames.push(frame),
-        onWelcome: (since) => events.welcome.push(since),
-        onFatal: (code) => events.fatal.push(code),
+        onFrame: (frame) => {
+            events.frames.push(frame);
+        },
+        onWelcome: (since) => {
+            events.welcome.push(since);
+        },
+        onFatal: (code) => {
+            events.fatal.push(code);
+        },
         onLost: () => events.lost++,
         ...overrides,
     });
@@ -65,8 +81,12 @@ beforeEach(() => {
     FakeSocket.instances = [];
     globalThis.WebSocket = FakeSocket;
     logs = [];
-    logger.warn = (...args) => logs.push(args);
-    logger.error = (...args) => logs.push(args);
+    logger.warn = (...args) => {
+        logs.push(args);
+    };
+    logger.error = (...args) => {
+        logs.push(args);
+    };
     mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
 });
 
@@ -190,7 +210,11 @@ test('send returns false while not connected', () => {
 
 test('close code 4410 (superseded) stops retrying quietly and reports it', () => {
     const superseded = [];
-    const { events, socket } = connect({ onSuperseded: () => superseded.push(true) });
+    const { events, socket } = connect({
+        onSuperseded: () => {
+            superseded.push(true);
+        },
+    });
     socket.serverOpen();
     socket.serverClose(4410);
     mock.timers.tick(120_000);

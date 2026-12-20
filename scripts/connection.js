@@ -2,7 +2,7 @@ import logger from './logger.js';
 import { CLOSE_CODES, SUPERSEDED_CODE } from './constants.js';
 
 const PING_INTERVAL_MS = 30_000;
-const FIRST_RETRY_MS = 1_000;
+const FIRST_RETRY_MS = 1000;
 const MAX_RETRY_MS = 60_000;
 const NORMAL_CLOSE = 1000;
 const SILENT_CLOSE = 4000;
@@ -58,29 +58,6 @@ export class Connection {
         this.#handlers = { onFrame, onWelcome, onFatal, onLost, onSuperseded };
     }
 
-    open() {
-        this.#stopped = false;
-        this.#connect();
-    }
-
-    close() {
-        this.#stopped = true;
-        clearTimeout(this.#retryTimer);
-        this.#stopPing();
-        this.#socket?.close(NORMAL_CLOSE);
-        this.#socket = null;
-    }
-
-    /**
-     * @param {object} frame A protocol frame.
-     * @returns {boolean} Whether it was sent.
-     */
-    send(frame) {
-        if (this.#socket?.readyState !== WebSocket.OPEN) return false;
-        this.#socket.send(JSON.stringify(frame));
-        return true;
-    }
-
     #connect() {
         let socket;
         try {
@@ -92,9 +69,9 @@ export class Connection {
             return;
         }
         this.#socket = socket;
-        socket.onopen = () => this.#onOpen(socket);
-        socket.onmessage = (message) => this.#onMessage(message.data);
-        socket.onclose = (event) => this.#onClose(socket, event.code);
+        socket.addEventListener('open', () => this.#onOpen(socket));
+        socket.addEventListener('message', (message) => this.#onMessage(message.data));
+        socket.addEventListener('close', (event) => this.#onClose(socket, event.code));
     }
 
     #onOpen(socket) {
@@ -185,5 +162,28 @@ export class Connection {
     #stopPing() {
         clearInterval(this.#pingTimer);
         this.#pingTimer = null;
+    }
+
+    open() {
+        this.#stopped = false;
+        this.#connect();
+    }
+
+    close() {
+        this.#stopped = true;
+        clearTimeout(this.#retryTimer);
+        this.#stopPing();
+        this.#socket?.close(NORMAL_CLOSE);
+        this.#socket = null;
+    }
+
+    /**
+     * @param {object} frame A protocol frame.
+     * @returns {boolean} Whether it was sent.
+     */
+    send(frame) {
+        if (this.#socket?.readyState !== WebSocket.OPEN) return false;
+        this.#socket.send(JSON.stringify(frame));
+        return true;
     }
 }

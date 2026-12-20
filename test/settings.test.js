@@ -33,19 +33,27 @@ afterEach(() => {
     globalThis.foundry = originals.foundry;
 });
 
+const scope = (key) => registered.get(key).config.scope;
+const config = (key) => registered.get(key).config;
+
 test('registers the four settings under the module namespace', () => {
     registerSettings({ onChange: () => {} });
-    assert.deepEqual([...registered.keys()].sort(), Object.values(SETTINGS).sort());
+    assert.deepEqual(
+        registered
+            .keys()
+            .toArray()
+            .toSorted((a, b) => a.localeCompare(b)),
+        Object.values(SETTINGS).toSorted((a, b) => a.localeCompare(b)),
+    );
     for (const { namespace, config } of registered.values()) {
         assert.equal(namespace, MODULE_ID);
-        assert.match(config.name, new RegExp(`^${MODULE_ID}\\.settings\\.`));
-        assert.match(config.hint, new RegExp(`^${MODULE_ID}\\.settings\\.`));
+        assert.match(config.name, new RegExp(String.raw`^${MODULE_ID}\.settings\.`));
+        assert.match(config.hint, new RegExp(String.raw`^${MODULE_ID}\.settings\.`));
     }
 });
 
 test('the token and the dnd URL live in this browser only; the rest are world settings', () => {
     registerSettings({ onChange: () => {} });
-    const scope = (key) => registered.get(key).config.scope;
     assert.equal(scope(SETTINGS.TOKEN), 'client');
     assert.equal(scope(SETTINGS.DND_URL), 'client');
     assert.equal(scope(SETTINGS.ALLOW_LIST), 'world');
@@ -54,7 +62,6 @@ test('the token and the dnd URL live in this browser only; the rest are world se
 
 test('defaults: dnd URL, empty token and bridge user, the journal allow-list', () => {
     registerSettings({ onChange: () => {} });
-    const config = (key) => registered.get(key).config;
     assert.equal(config(SETTINGS.DND_URL).default, DEFAULT_DND_URL);
     assert.equal(config(SETTINGS.TOKEN).default, '');
     assert.equal(config(SETTINGS.BRIDGE_USER).default, '');
@@ -64,9 +71,16 @@ test('defaults: dnd URL, empty token and bridge user, the journal allow-list', (
 
 test('changing any setting calls onChange', () => {
     const calls = [];
-    registerSettings({ onChange: (key) => calls.push(key) });
+    registerSettings({
+        onChange: (key) => {
+            calls.push(key);
+        },
+    });
     for (const { config } of registered.values()) config.onChange();
-    assert.deepEqual(calls.sort(), Object.values(SETTINGS).sort());
+    assert.deepEqual(
+        calls.toSorted((a, b) => a.localeCompare(b)),
+        Object.values(SETTINGS).toSorted((a, b) => a.localeCompare(b)),
+    );
 });
 
 test('getSetting reads from the module namespace', () => {

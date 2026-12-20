@@ -1,4 +1,5 @@
 import logger from './logger.js';
+import { worldId } from './constants.js';
 import { documentTypesOf, firstDisallowed } from './allow-list.js';
 
 class OpError extends Error {}
@@ -9,9 +10,9 @@ const isString = (value) => typeof value === 'string' && value.length > 0;
 function requireArgs(args, shape) {
     if (!isObject(args)) throw new OpError('args must be an object');
     for (const [key, check] of Object.entries(shape)) {
-        const optional = key.endsWith('?');
-        const name = optional ? key.slice(0, -1) : key;
-        if (optional && args[name] === undefined) continue;
+        const isOptional = key.endsWith('?');
+        const name = isOptional ? key.slice(0, -1) : key;
+        if (isOptional && args[name] === undefined) continue;
         if (!check(args[name])) throw new OpError(`bad argument: ${name}`);
     }
     return args;
@@ -22,6 +23,9 @@ function requireAllowed(types, allowList) {
     if (denied) throw new OpError(`type not allowed: ${denied}`);
 }
 
+/**
+ * @returns {Promise<any>} `any`: the ops are generic over document types, which fvtt-types cannot express.
+ */
 async function resolveAllowed(uuid, allowList) {
     const types = documentTypesOf(uuid);
     if (!types) throw new OpError('only world documents are allowed');
@@ -35,6 +39,9 @@ async function resolveExisting(uuid, allowList) {
     return doc;
 }
 
+/**
+ * @returns {any} `any`: a collection of whichever world document type was asked for.
+ */
 function worldCollection(documentName, allowList) {
     requireAllowed([documentName], allowList);
     const collection = game.collections.get(documentName);
@@ -43,7 +50,7 @@ function worldCollection(documentName, allowList) {
 }
 
 function decodeBase64(base64) {
-    return Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
+    return Uint8Array.from(atob(base64), (char) => char.codePointAt(0));
 }
 
 const IMAGE_TYPES = Object.freeze({
@@ -54,18 +61,15 @@ const IMAGE_TYPES = Object.freeze({
     gif: 'image/gif',
     avif: 'image/avif',
 });
-const SAFE_NAME = /^[A-Za-z0-9][\w.-]*$/;
+const SAFE_NAME = /^[A-Z0-9][\w.-]*$/i;
 const SAFE_SEGMENT = /^[\w-]+$/;
 
 function requireUploadTarget(path, name, mime) {
-    const root = `worlds/${game.world.id}/dnd`;
-    const below =
-        path === root
-            ? []
-            : path.startsWith(`${root}/`)
-              ? path.slice(root.length + 1).split('/')
-              : null;
-    if (!below || !below.every((segment) => SAFE_SEGMENT.test(segment))) {
+    const root = `worlds/${worldId()}/dnd`;
+    let below = null;
+    if (path === root) below = [];
+    else if (path.startsWith(`${root}/`)) below = path.slice(root.length + 1).split('/');
+    if (!below || below.some((segment) => !SAFE_SEGMENT.test(segment))) {
         throw new OpError(`uploads must stay under ${root}/`);
     }
     const extension = name.split('.').at(-1).toLowerCase();
@@ -94,7 +98,7 @@ const OPS = {
         return doc ? doc.toObject() : null;
     },
 
-    async list(args, { allowList }) {
+    list(args, { allowList }) {
         const { documentName, folder, modifiedSince } = requireArgs(args, {
             documentName: isString,
             'folder?': isString,
@@ -158,12 +162,14 @@ const OPS = {
         const filePicker = foundry.applications.apps.FilePicker.implementation;
         await ensureDirectory(filePicker, path);
         const file = new File([decodeBase64(base64)], name, { type: mime });
-        const result = await filePicker.upload('data', path, file, {}, { notify: false });
+        const result = /** @type {any} */ (
+            await filePicker.upload('data', path, file, {}, { notify: false })
+        );
         if (!result?.path) throw new OpError(`upload failed: ${path}/${name}`);
         return { path: result.path };
     },
 
-    async info(_args, { info }) {
+    info(_args, { info }) {
         return info();
     },
 };
@@ -183,7 +189,7 @@ export async function handleOp(frame, { allowList, info }) {
     }
     try {
         const run = Object.hasOwn(OPS, frame.op) ? OPS[frame.op] : null;
-        if (!run) throw new OpError(`unknown op: ${String(frame.op)}`);
+        if (!run) throw new OpError(`unknown op: ${frame.op}`);
         const data = await run(frame.args, { allowList, info, opId: id });
         return { type: 'result', id, ok: true, data };
     } catch (error) {
