@@ -46,8 +46,18 @@ class FakeItem extends Document {
 }
 
 class FakeActor extends Document {
-    constructor(id, { type = 'character', name = 'Hero', folder = null, characterId = 42 } = {}) {
+    constructor(
+        id,
+        {
+            type = 'character',
+            name = 'Hero',
+            folder = null,
+            characterId = 42,
+            modifiedTime = 0,
+        } = {},
+    ) {
         super();
+        this._stats = { modifiedTime };
         this.documentName = 'Actor';
         this.id = id;
         this.uuid = `Actor.${id}`;
@@ -323,6 +333,56 @@ test('import reuses an existing actor uuid, whatever its folder or name', async 
         ],
     ]);
     assert.equal(result.data.uuid, 'Actor.a1');
+});
+
+test('import without a uuid reuses the actor already linked to the character', async () => {
+    new FakeActor('other', { characterId: 7 });
+    new FakeActor('npc', { type: 'npc' });
+    new FakeActor('linked', { characterId: '42', folder: 'elsewhere' });
+    await configure();
+    const result = await op('actor.import', importArgs());
+    assert.equal(result.ok, true, result.error);
+    assert.equal(result.data.uuid, 'Actor.linked');
+    assert.deepEqual(withoutConfigure(calls), [
+        ['import', 'Actor.linked', 'function'],
+        [
+            'update',
+            'Actor.linked',
+            { ownership: { default: 0, u1: 3 } },
+            { dndOp: 'op1', recursive: false },
+        ],
+    ]);
+    assert.equal(actors.has('fresh'), false);
+});
+
+test('an unresolvable uuid reuses the actor already linked to the character', async () => {
+    new FakeActor('linked');
+    await configure();
+    const result = await op('actor.import', importArgs({ actorUuid: 'Actor.gone' }));
+    assert.equal(result.data.uuid, 'Actor.linked');
+    assert.equal(
+        calls.some(([name]) => name === 'importById'),
+        false,
+    );
+});
+
+test('several linked actors: the most recently modified is reused, logged without names', async () => {
+    const logged = [];
+    const saved = logger.debug;
+    logger.debug = (...args) => logged.push(args.join(' '));
+    try {
+        new FakeActor('old', { name: 'Old Name', modifiedTime: 100 });
+        new FakeActor('new', { name: 'New Name', modifiedTime: 300 });
+        new FakeActor('mid', { name: 'Mid Name', modifiedTime: 200 });
+        await configure();
+        const result = await op('actor.import', importArgs());
+        assert.equal(result.data.uuid, 'Actor.new');
+    } finally {
+        logger.debug = saved;
+    }
+    assert.equal(logged.length, 1);
+    assert.match(logged[0], /3 actors/);
+    assert.equal(/Name/.test(logged[0]), false);
 });
 
 test('import falls back to a new actor when the uuid no longer resolves', async () => {
