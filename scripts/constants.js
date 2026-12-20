@@ -22,3 +22,22 @@ export const SUPERSEDED_CODE = 4410;
  * @returns {string} The world id.
  */
 export const worldId = () => String(game.world.id);
+
+export const DDB_IMPORTER_ID = 'ddb-importer';
+/** dnd5e status ids for the conditions D&D Beyond tracks; `actor.patch` sets these and no others. */
+export const DDB_CONDITIONS = Object.freeze([
+    'blinded',
+    'charmed',
+    'deafened',
+    'frightened',
+    'grappled',
+    'incapacitated',
+    'invisible',
+    'paralyzed',
+    'petrified',
+    'poisoned',
+    'prone',
+    'restrained',
+    'stunned',
+    'unconscious',
+]);
