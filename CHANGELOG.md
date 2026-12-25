@@ -8,3 +8,7 @@
   - Adding character actor ops for dnd's D&D Beyond sheets, through ddb-importer (optional)
     - dnd can import a D&D Beyond character into an actor, re-import it in place, read the prepared actor with its items and activities, and write play state (HP, death saves, inspiration, exhaustion, spell slots, item uses, conditions)
     - ddb-importer's cookie and proxy are set in the bridge client's memory only, never saved to the world
+    - The cookie set by dnd also wins over a cookie ddb-importer kept in the browser for one actor, without touching what the browser stored
+    - dnd can remove those settings again without a reload, and a client that stops running the bridge forgets them
+    - Uses kept on an item's only activity with uses are written too, and a maximum left as a number in a string caps the count
+    - Ownership accepts only levels 0 to 3 and users of the world

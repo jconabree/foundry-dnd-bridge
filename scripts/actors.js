@@ -22,7 +22,41 @@ function requireBridgeUser() {
 // ---- ddb-importer settings, overridden in this client's memory only --------------------------
 
 let ddbOverrides = null;
-const wrappedSettings = new WeakSet();
+/** Each patched object → `{name, original, wrapper, own}`: what to put back, and whether it was own. */
+const patches = new WeakMap();
+
+/** ddb-importer's cookies kept in localStorage: its per-actor `ddb-cobalt-cookie-<actor id>` and its local one. */
+const LOCAL_COOKIE = 'ddb-cobalt-cookie';
+const isLocalCookieKey = (key) =>
+    typeof key === 'string' && (key === LOCAL_COOKIE || key.startsWith(`${LOCAL_COOKIE}-`));
+
+/** Replaces `target[name]` with `makeWrapper(original)` once; a later call finds it in place. */
+function patch(target, name, makeWrapper) {
+    if (patches.has(target)) return;
+    const original = target[name];
+    const wrapper = makeWrapper(original);
+    patches.set(target, { name, original, wrapper, own: Object.hasOwn(target, name) });
+    target[name] = wrapper;
+}
+
+/**
+ * Takes a patch out when it is still the outermost one. A wrapper someone put on top of ours
+ * stays, and ours stays under it, passing every read through while `ddbOverrides` is null.
+ */
+function unpatch(target) {
+    const entry = target && patches.get(target);
+    if (!entry || target[entry.name] !== entry.wrapper) return;
+    if (entry.own) target[entry.name] = entry.original;
+    else delete target[entry.name];
+    patches.delete(target);
+}
+
+/** This client's localStorage and the Storage prototype its `getItem` lives on, when there is one. */
+function localStorageOf() {
+    const storage = read(() => globalThis.localStorage);
+    const proto = read(() => globalThis.Storage?.prototype);
+    return storage && proto && typeof proto.getItem === 'function' ? { storage, proto } : null;
+}
 
 /**
  * Answers ddb-importer's cookie and proxy settings from memory in this client. They are world
@@ -34,7 +68,14 @@ const wrappedSettings = new WeakSet();
  * neither ddb-importer 7.4.3 (its import API takes no cookie or proxy; it reads them through
  * `game.settings.get`) nor Foundry 14 (no hook on setting reads) offers a way to supply these
  * keys. It runs only in the bridge user's client (`requireBridgeUser`) and only once dnd sends
- * `ddb.configure`; a reload removes it.
+ * `ddb.configure`; `ddb.unconfigure`, the bridge stopping in this client or a reload removes it.
+ *
+ * ddb-importer reads a cookie kept in this browser's localStorage before its settings (its
+ * `getCobalt`: `ddb-cobalt-cookie-<actor id>`, saved from its Character Manager), so the same
+ * exception covers `getItem` on the Storage prototype: while configured, it answers null for
+ * those keys of this client's localStorage only, and ddb-importer falls back to the settings
+ * above. A Storage instance can't carry an own `getItem` (assigning one stores an item), so the
+ * prototype is the narrowest place. Nothing in localStorage is written or removed.
  * @param {{cookie: string, proxyUrl: string}} config The D&D Beyond cookie and the proxy address.
  */
 export function configureDdb({ cookie, proxyUrl }) {
@@ -45,23 +86,44 @@ export function configureDdb({ cookie, proxyUrl }) {
         ['api-endpoint', proxyUrl],
         ['beta-key', ''],
     ]);
-    const settings = game.settings;
-    if (wrappedSettings.has(settings)) return;
-    const original = settings.get;
-    settings.get = function get(namespace, key, ...rest) {
-        if (namespace === DDB_IMPORTER_ID && ddbOverrides.has(key)) return ddbOverrides.get(key);
-        return original.call(this, namespace, key, ...rest);
-    };
-    wrappedSettings.add(settings);
+    patch(
+        game.settings,
+        'get',
+        (original) =>
+            function get(namespace, key, ...rest) {
+                if (namespace === DDB_IMPORTER_ID && ddbOverrides?.has(key)) {
+                    return ddbOverrides.get(key);
+                }
+                return original.call(this, namespace, key, ...rest);
+            },
+    );
+    const local = localStorageOf();
+    if (!local) return;
+    patch(
+        local.proto,
+        'getItem',
+        (original) =>
+            function getItem(key, ...rest) {
+                if (ddbOverrides && this === local.storage && isLocalCookieKey(key)) return null;
+                return original.call(this, key, ...rest);
+            },
+    );
 }
 
-/** Text from ddb-importer with the cookie taken out, in case an error message echoes it. */
-const withoutCookie = (text) => {
-    const cookie = ddbOverrides?.get('cobalt-cookie');
-    return cookie ? text.split(cookie).join('[cookie]') : text;
-};
+/**
+ * Forgets what `configureDdb` set in this client and takes its wrappers out, so ddb-importer reads
+ * its own settings and localStorage again without a reload.
+ */
+export function unconfigureDdb() {
+    ddbOverrides = null;
+    unpatch(read(() => game.settings));
+    unpatch(localStorageOf()?.proto);
+}
 
-const ddbConfigured = () => ddbOverrides !== null && wrappedSettings.has(game.settings);
+/** Text from ddb-importer with `cookie` taken out, in case an error message echoes it. */
+const withoutCookie = (text, cookie) => (cookie ? text.split(cookie).join('[cookie]') : text);
+
+const ddbConfigured = () => ddbOverrides !== null && patches.has(game.settings);
 
 function ddbApi() {
     const module = game.modules.get(DDB_IMPORTER_ID);
@@ -123,15 +185,18 @@ function activityPayload(activity) {
     };
 }
 
-function activitiesOf(item) {
+/** The item's prepared activities (a dnd5e collection, or a plain object in older data). */
+function activityList(item) {
     const activities = read(() => item.system?.activities);
     if (!isObject(activities)) return [];
     const list =
         typeof activities.values === 'function'
             ? [...activities.values()]
             : Object.values(activities);
-    return list.filter(isObject).map(activityPayload);
+    return list.filter(isObject);
 }
+
+const activitiesOf = (item) => activityList(item).map(activityPayload);
 
 function itemPayload(item) {
     return {
@@ -186,14 +251,24 @@ async function requireCharacter(uuid) {
 
 // ---- import ------------------------------------------------------------------------------------
 
-const OWNERSHIP_LEVELS = new Set([-1, 0, 1, 2, 3]);
+/** NONE, LIMITED, OBSERVER, OWNER. INHERIT (-1) means nothing on a world actor. */
+const OWNERSHIP_LEVELS = new Set([0, 1, 2, 3]);
 const isOwnership = (value) =>
     isObject(value) &&
     Object.hasOwn(value, 'default') &&
     Object.values(value).every((level) => OWNERSHIP_LEVELS.has(level));
+
 const isFolderPath = (value) =>
     isString(value) && value.split('/').every((segment) => segment.trim().length > 0);
 const isPositiveInteger = (value) => Number.isInteger(value) && value > 0;
+
+/** Every key but `default` is a user of this world. */
+function requireKnownUsers(ownership) {
+    const unknown = Object.keys(ownership).find((id) => id !== 'default' && !game.users.get(id));
+    if (unknown !== undefined) {
+        throw new OpError(`ownership names a user this world doesn't have: ${unknown}`);
+    }
+}
 
 async function ensureFolderPath(path, opId) {
     const folderClass = CONFIG.Folder.documentClass;
@@ -246,6 +321,8 @@ const NO_DATA =
  * @returns {Promise<{imported: boolean, failure: string}>} `failure` is redacted.
  */
 async function runImport(call) {
+    // The cookie as the import starts: an unconfigure while it runs must not stop the redaction.
+    const cookie = ddbOverrides?.get('cobalt-cookie');
     const errors = [];
     const notifier = (title, { message = false, isError = false } = {}) => {
         if (isError) errors.push(String(message || title));
@@ -256,7 +333,7 @@ async function runImport(call) {
     } catch (error) {
         errors.push(error instanceof Error ? error.message : String(error));
     }
-    return { imported, failure: withoutCookie(errors.at(-1) ?? NO_DATA) };
+    return { imported, failure: withoutCookie(errors.at(-1) ?? NO_DATA, cookie) };
 }
 
 const importFailed = (failure) => new OpError(`ddb-importer import failed: ${failure}`);
@@ -349,29 +426,59 @@ function stateUpdate(actor, state) {
     return update;
 }
 
+const NO_COUNTER = Symbol('no counter');
+const UNKNOWN_MAX = Symbol('unknown maximum');
+const NUMERIC = /^\s*\d+(?:\.\d+)?\s*$/;
+
+/**
+ * The maximum of a prepared `uses`: a whole number, NO_COUNTER (no uses, or an empty maximum), or
+ * UNKNOWN_MAX. dnd5e's preparation replaces every maximum formula it can evaluate with its total,
+ * so a string left over is a number in a string or a formula it couldn't work out (dice, a missing
+ * reference); the bridge doesn't evaluate formulas itself.
+ */
+function maxOf(uses) {
+    if (!isObject(uses)) return NO_COUNTER;
+    const max = read(() => uses.max);
+    if (max === undefined || max === null || max === '') return NO_COUNTER;
+    if (typeof max === 'number')
+        return Number.isFinite(max) ? Math.max(0, Math.floor(max)) : UNKNOWN_MAX;
+    if (typeof max === 'string' && NUMERIC.test(max)) return Math.floor(Number(max));
+    return UNKNOWN_MAX;
+}
+
+/**
+ * Where a D&D Beyond counter lives on the item: its own uses, else its one activity with uses of
+ * its own (ddb-importer puts some limited uses there, e.g. a charged item's spell). Null when the
+ * item has none, when that counter's maximum is unknown, or when several activities have uses
+ * (ddb-importer records no D&D Beyond id on activities, so which one is meant can't be told).
+ * @returns {{path: string, max: number} | null}
+ */
+function usesTarget(item) {
+    const itemMax = maxOf(read(() => item.system?.uses));
+    if (itemMax !== NO_COUNTER) {
+        return itemMax === UNKNOWN_MAX ? null : { path: 'system.uses.spent', max: itemMax };
+    }
+    const counters = activityList(item)
+        .map((activity) => ({ id: read(() => activity.id), max: maxOf(read(() => activity.uses)) }))
+        .filter(({ max }) => max !== NO_COUNTER);
+    if (counters.length !== 1) return null;
+    const [{ id, max }] = counters;
+    if (max === UNKNOWN_MAX || !isString(id)) return null;
+    return { path: `system.activities.${id}.uses.spent`, max };
+}
+
 function usesUpdates(actor, uses) {
     if (uses === undefined) return [];
     checked(uses, 'uses', isCounts);
-    return Array.from(actor.items.values())
-        .filter((item) => {
-            const id = item.flags?.ddbimporter?.id;
-            return (
-                id !== undefined &&
-                id !== null &&
-                Object.hasOwn(uses, String(id)) &&
-                isObject(item.system?.uses)
-            );
-        })
-        .map((item) => {
-            const max = read(() => item.system.uses.max);
-            const used = uses[String(item.flags.ddbimporter.id)];
-            return {
-                _id: item.id,
-                'system.uses.spent': Number.isInteger(max)
-                    ? Math.min(used, Math.max(0, max))
-                    : used,
-            };
-        });
+    const updates = [];
+    for (const item of actor.items.values()) {
+        const id = item.flags?.ddbimporter?.id;
+        if (id === undefined || id === null || !Object.hasOwn(uses, String(id))) continue;
+        const target = usesTarget(item);
+        if (target)
+            updates.push({ _id: item.id, [target.path]: Math.min(uses[String(id)], target.max) });
+    }
+    return updates;
 }
 
 function conditionToggles(actor, conditions) {
@@ -399,6 +506,7 @@ export const ACTOR_OPS = {
             folderName: isFolderPath,
             ownership: isOwnership,
         });
+        requireKnownUsers(ownership);
         requireBridgeUser();
         const api = ddbApi();
         const existing =
@@ -435,6 +543,13 @@ export const ACTOR_OPS = {
         });
         requireBridgeUser();
         configureDdb({ cookie, proxyUrl });
+        return { ok: true };
+    },
+
+    async 'ddb.unconfigure'(args) {
+        requireArgs(args, {});
+        requireBridgeUser();
+        unconfigureDdb();
         return { ok: true };
     },
 };
