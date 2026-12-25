@@ -46,12 +46,26 @@ function unpatch(target) {
     patches.delete(target);
 }
 
+/** ddb-importer's image download settings for a relay; it appends the path to the address as is. */
+const corsOverrides = (corsUrl) => [
+    ['cors-endpoint', corsUrl.replace(/\/*$/, '/')],
+    ['cors-encode', false],
+    ['cors-strip-protocol', true],
+    ['cors-path-prefix', 'ddb/'],
+];
+
 /**
- * Answers ddb-importer's cookie and proxy settings from memory in this client. They are world
- * settings: saving them would put the cookie in plain text in the world's data and backups and
- * point every client at dnd's private proxy. A later call replaces the values. Never logs them.
+ * Answers ddb-importer's cookie and proxy settings from memory in this client, and, given a
+ * `corsUrl`, its image relay settings. They are world settings: saving them would put the cookie
+ * in plain text in the world's data and backups and point every client at dnd's private proxy and
+ * relay. A later call replaces the values. Never logs them.
  *
- * Exception to the no-monkey-patching rule, approved by the owner on 2026-12-20: this replaces
+ * ddb-importer 7.4.3 fetches an image as `cors-endpoint` + the image URL with its `https://`
+ * replaced by `cors-path-prefix` (`FileHelper.uploadRemoteImage`; `cors-endpoint` is used because
+ * `custom-proxy` is on, `DDBProxy.getCORSProxy`), so a relay gets `<corsUrl>ddb/<host>/<path>`.
+ *
+ * Exception to the no-monkey-patching rule, approved by the owner on 2026-12-20 (the four `cors-*`
+ * settings on 2026-12-25): this replaces
  * `get` on this client's `game.settings` instance (not the ClientSettings prototype), because
  * neither ddb-importer 7.4.3 (its import API takes no cookie or proxy; it reads them through
  * `game.settings.get`) nor Foundry 14 (no hook on setting reads) offers a way to supply these
@@ -61,15 +75,17 @@ function unpatch(target) {
  * ddb-importer reads a per-actor cookie kept in this browser's localStorage before these settings
  * (`ddb-cobalt-cookie-<actor id>`); that isn't overridden: a re-import refuses while one is kept
  * (`reimport`), so no prototype is patched.
- * @param {{cookie: string, proxyUrl: string}} config The D&D Beyond cookie and the proxy address.
+ * @param {{cookie: string, proxyUrl: string, corsUrl?: string}} config The D&D Beyond cookie, the
+ * proxy address and, optionally, the image relay address.
  */
-export function configureDdb({ cookie, proxyUrl }) {
+export function configureDdb({ cookie, proxyUrl, corsUrl }) {
     ddbOverrides = new Map([
         ['cobalt-cookie', cookie],
         ['cobalt-cookie-local', false],
         ['custom-proxy', true],
         ['api-endpoint', proxyUrl],
         ['beta-key', ''],
+        ...(corsUrl ? corsOverrides(corsUrl) : []),
     ]);
     patch(
         game.settings,
@@ -505,6 +521,10 @@ function conditionToggles(actor, conditions) {
 
 // ---- ops ---------------------------------------------------------------------------------------
 
+const isHttpUrl = (value) => isString(value) && /^https?:\/\/[^\s/]+/.test(value);
+/** An address a path can be appended to: http(s), with no query or fragment. */
+const isHttpBase = (value) => isHttpUrl(value) && /^[^\s?#]+$/.test(value);
+
 export const ACTOR_OPS = {
     async 'actor.import'(args, { opId }) {
         const { ddbCharacterId, actorUuid, folderName, ownership } = requireArgs(args, {
@@ -545,12 +565,13 @@ export const ACTOR_OPS = {
     },
 
     async 'ddb.configure'(args) {
-        const { cookie, proxyUrl } = requireArgs(args, {
+        const { cookie, proxyUrl, corsUrl } = requireArgs(args, {
             cookie: isString,
-            proxyUrl: (value) => isString(value) && /^https?:\/\/[^\s/]+/.test(value),
+            proxyUrl: isHttpUrl,
+            'corsUrl?': isHttpBase,
         });
         requireBridgeUser();
-        configureDdb({ cookie, proxyUrl });
+        configureDdb({ cookie, proxyUrl, corsUrl });
         return { ok: true };
     },
 
