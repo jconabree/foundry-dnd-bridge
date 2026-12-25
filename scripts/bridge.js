@@ -90,9 +90,13 @@ export class Bridge {
                 this.#warnedOutage = true;
                 ui.notifications.warn(game.i18n.localize(`${MODULE_ID}.notConnected`));
             },
-            onSuperseded: () => this.#relay?.stop(),
+            onSuperseded: () => {
+                this.#relay?.stop();
+                unconfigureDdb();
+            },
             onFatal: (code) => {
                 this.#relay?.stop();
+                unconfigureDdb();
                 ui.notifications.error(game.i18n.localize(`${MODULE_ID}.refused.${code}`));
             },
         });

@@ -119,6 +119,19 @@ test('a client that stops running the bridge forgets the D&D Beyond settings dnd
     assert.equal(globalThis.game.settings.get('ddb-importer', 'cobalt-cookie'), undefined);
 });
 
+for (const [label, close] of [
+    ['superseded by dnd (4410)', (c) => c.options.onSuperseded()],
+    ['refused for good (fatal close code)', (c) => c.options.onFatal(4401)],
+]) {
+    test(`a client whose connection is ${label} forgets the D&D Beyond settings`, () => {
+        const bridge = makeBridge();
+        bridge.updateRole();
+        configureDdb({ cookie: 'secret-cobalt-value', proxyUrl: 'http://ddb-proxy:3000' });
+        close(connections[0]);
+        assert.equal(globalThis.game.settings.get('ddb-importer', 'cobalt-cookie'), undefined);
+    });
+}
+
 test('a client that is not the runner never connects', () => {
     state.users[1].active = true;
     makeBridge().updateRole();
