@@ -127,7 +127,6 @@ test('restart closes the old connection before opening a new one', () => {
     const originalOpen = FakeConnection.prototype.open;
     FakeConnection.prototype.open = function () {
         isOpenWhileOld = first.open_;
-        // eslint-disable-next-line unicorn/no-this-outside-of-class -- a prototype-method wrapper must forward the caller's `this`
         originalOpen.call(this);
     };
     bridge.restart();
