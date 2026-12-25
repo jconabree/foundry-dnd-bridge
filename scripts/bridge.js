@@ -1,4 +1,5 @@
 import logger from './logger.js';
+import { unconfigureDdb } from './actors.js';
 import { Connection } from './connection.js';
 import { MODULE_ID, SETTINGS, worldId } from './constants.js';
 import { handleOp } from './operations.js';
@@ -98,6 +99,9 @@ export class Bridge {
         this.#connection = null;
         this.#relay?.stop();
         this.#relay = null;
+        // dnd sends ddb.configure at every session start; a client no longer running the bridge
+        // keeps nothing of it.
+        unconfigureDdb();
     }
 
     #onFrame(frame, allowList) {
