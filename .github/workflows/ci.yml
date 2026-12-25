@@ -27,4 +27,4 @@ jobs:
       - run: npm run check
 
   standards:
-    uses: jconabree/foundry-standards/.github/workflows/check-consumer.yml@3ba59a14300b55dc9f2c96350b8196088ef3db5e
+    uses: jconabree/foundry-standards/.github/workflows/check-consumer.yml@46a0adf8bc360c86fef62eb5af2ada492c51555c
