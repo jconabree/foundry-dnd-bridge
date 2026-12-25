@@ -303,6 +303,88 @@ test('configure refuses a non-http proxy address without echoing the cookie', as
     );
 });
 
+// ---- ddb.configure: image relay ------------------------------------------------------------
+
+const RELAY = 'http://ddb-cors:8080/';
+const CORS_KEYS = ['cors-endpoint', 'cors-encode', 'cors-strip-protocol', 'cors-path-prefix'];
+const corsSettings = () =>
+    CORS_KEYS.map((key) => globalThis.game.settings.get('ddb-importer', key));
+const STORED_CORS = CORS_KEYS.map((key) => `stored:ddb-importer/${key}`);
+const configureRelay = (corsUrl) =>
+    op('ddb.configure', { cookie: COOKIE, proxyUrl: PROXY, corsUrl }, 'cfg');
+
+/** The URL ddb-importer 7.4.3 fetches an image from (`FileHelper.uploadRemoteImage`). */
+function importerImageUrl(url) {
+    const [endpoint, encode, strip, prefix] = corsSettings();
+    const path = strip ? url.replace(/^https:\/\//, prefix) : `${prefix}${url}`;
+    return endpoint + (encode ? encodeURIComponent(path) : path);
+}
+
+test('configure with corsUrl points ddb-importer image downloads at the relay, in memory', async () => {
+    assert.deepEqual((await configureRelay(RELAY)).data, { ok: true });
+    assert.deepEqual(corsSettings(), [RELAY, false, true, 'ddb/']);
+    assert.equal(
+        importerImageUrl('https://media.dndbeyond.com/a/b.png'),
+        'http://ddb-cors:8080/ddb/media.dndbeyond.com/a/b.png',
+    );
+    assert.deepEqual(calls, []);
+});
+
+test('the relay address gets exactly one trailing slash', async () => {
+    for (const given of ['http://ddb-cors:8080', 'http://ddb-cors:8080//']) {
+        await configureRelay(given);
+        assert.equal(corsSettings()[0], RELAY);
+    }
+    await configureRelay('https://relay.example/cors');
+    assert.equal(corsSettings()[0], 'https://relay.example/cors/');
+});
+
+test('configure without corsUrl leaves ddb-importer its own image settings', async () => {
+    await configure();
+    assert.deepEqual(corsSettings(), STORED_CORS);
+    await configureRelay(RELAY);
+    await configure();
+    assert.deepEqual(corsSettings(), STORED_CORS);
+});
+
+test('configure refuses a corsUrl that is not a plain http(s) address, changing nothing', async () => {
+    const bad = [
+        '',
+        null,
+        8080,
+        'javascript:alert(1)',
+        'ftp://ddb-cors/',
+        'ddb-cors:8080',
+        'http://',
+        'http://ddb cors/',
+        'http://ddb-cors:8080/?url=',
+        'http://ddb-cors:8080/#x',
+    ];
+    for (const corsUrl of bad) {
+        const result = await configureRelay(corsUrl);
+        assert.equal(result.ok, false, String(corsUrl));
+        assert.equal(result.error, 'bad argument: corsUrl');
+        assert.deepEqual(corsSettings(), STORED_CORS);
+        assert.equal(
+            globalThis.game.settings.get('ddb-importer', 'cobalt-cookie'),
+            'stored:ddb-importer/cobalt-cookie',
+        );
+    }
+});
+
+test('unconfigure restores all four image settings', async () => {
+    await configureRelay(RELAY);
+    await op('ddb.unconfigure', {});
+    assert.deepEqual(corsSettings(), STORED_CORS);
+});
+
+test('only the bridge user can point image downloads at a relay', async () => {
+    bridgeUserSetting = 'DM';
+    const result = await configureRelay(RELAY);
+    assert.equal(result.error, 'actor ops need the bridge user');
+    assert.deepEqual(corsSettings(), STORED_CORS);
+});
+
 // ---- ddb.unconfigure -----------------------------------------------------------------------
 
 test('unconfigure puts the settings back as they were, without a reload', async () => {
