@@ -1,6 +1,7 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { Bridge } from '../scripts/bridge.js';
+import { configureDdb, unconfigureDdb } from '../scripts/actors.js';
 
 const saved = {
     game: globalThis.game,
@@ -87,6 +88,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+    unconfigureDdb();
     Object.assign(globalThis, saved);
 });
 
@@ -111,6 +113,19 @@ test('hand-over: when the bridge user comes online the DM client closes its sock
     state.users[1].active = true;
     bridge.updateRole();
     assert.equal(live().length, 0);
+});
+
+test('a client that stops running the bridge forgets the D&D Beyond settings dnd sent it', () => {
+    const bridge = makeBridge();
+    bridge.updateRole();
+    configureDdb({ cookie: 'secret-cobalt-value', proxyUrl: 'http://ddb-proxy:3000' });
+    assert.equal(
+        globalThis.game.settings.get('ddb-importer', 'cobalt-cookie'),
+        'secret-cobalt-value',
+    );
+    state.users[1].active = true;
+    bridge.updateRole();
+    assert.equal(globalThis.game.settings.get('ddb-importer', 'cobalt-cookie'), undefined);
 });
 
 test('a client that is not the runner never connects', () => {
