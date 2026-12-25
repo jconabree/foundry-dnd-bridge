@@ -165,6 +165,12 @@ const UNICORN_OFF = {
     'unicorn/no-asterisk-prefix-in-documentation-comments': 'off',
     // Selectors are built from module constants; the autofix inserts the browser-only CSS global into Node-tested code.
     'unicorn/require-css-escape': 'off',
+    // The autofix expands one-line JSDoc into blocks without the conventional ` * ` prefix.
+    'unicorn/single-line-block-comment-style': 'off',
+    // Classes list their public methods first; the rule wants private methods before them.
+    'unicorn/consistent-class-member-order': 'off',
+    // Foundry marks overridable methods with an underscore (_onRender, _prepareContext); #private breaks overriding.
+    'unicorn/prefer-private-class-fields': 'off',
 };
 
 const ALL_CODE_FILES = ['**/*.js', '**/*.mjs', '**/*.cjs', ...TS_FILES];
@@ -194,6 +200,10 @@ const config = [
             'unicorn/no-top-level-assignment-in-function': 'off',
             // Tests mock Foundry globals such as globalThis.game.
             'unicorn/no-global-object-property-assignment': 'off',
+            // Fakes record calls with `(x) => calls.push(x)`.
+            'unicorn/no-return-array-push': 'off',
+            // Prototype wrappers in tests need the caller's `this`.
+            'unicorn/no-this-outside-of-class': 'off',
         },
     },
     {
@@ -236,11 +246,17 @@ if (mode === 'ts') {
         {
             files: TS_FILES,
             languageOptions: {
+                // fvtt-types declares these ambiently, which scope analysis cannot see.
+                globals: FOUNDRY_GLOBALS,
                 parserOptions: { projectService: true, tsconfigRootDir: configDir },
             },
             rules: {
                 'no-unused-vars': 'off',
                 '@typescript-eslint/no-unused-vars': 'error',
+                // fvtt-types is often narrower than runtime (e.g. names typed non-null); following the rule deletes real guards.
+                '@typescript-eslint/no-unnecessary-condition': 'off',
+                // Misfires on fvtt-types document types such as game.user.
+                '@typescript-eslint/no-unsafe-class-instance-assignment': 'off',
             },
         },
     );

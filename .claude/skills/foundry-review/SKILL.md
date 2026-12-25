@@ -14,9 +14,13 @@ Reviews Foundry-specific correctness of a change. Style, formatting and anything
 
 If the diff is empty, say so and stop.
 
+Leave out of the review: lockfiles, `dist/`, and files synced from jconabree/foundry-standards. Synced files are those with a "Managed by jconabree/foundry-standards" comment near the top (after any frontmatter), plus `.claude/settings.json`, `.standards`, `.editorconfig`, `.prettierrc.json`, `.prettierignore`, `.github/workflows/ci.yml` and `.github/dependabot.yml`. They are reviewed at their source.
+
+Large diffs (over about 1,000 lines): list the changed files first (`git diff --name-only origin/main...HEAD`, or `gh pr diff N --name-only`), save the diff to a temporary file outside the repo, and read it one file at a time.
+
 ## Before reviewing
 
-1. Read every file in `.claude/rules/`. They are the repo's rules: security (XSS sinks, sockets, `fetch` timeouts), Foundry API, templates/i18n/CSS, code quality, release/manifest. Do not restate them; apply them to the diff.
+1. Read the rules in `.claude/rules/` that apply to the diff: every file without `paths:` frontmatter, and those whose `paths:` match a changed file. They cover security (XSS sinks, sockets, `fetch` timeouts), Foundry API, templates/i18n/CSS, code quality, release/manifest. Do not restate them; apply them to the diff.
 2. Read `reference.md` in this skill's folder. It holds verified Foundry/dnd5e facts, each with its source.
 3. Read the changed files in full where the diff is not enough (hook registration, the function a changed line sits in).
 
@@ -31,6 +35,10 @@ Check the diff against the rules and `reference.md`, focusing on what lint canno
 - v13/v14 differences and removed or deprecated APIs not covered by the lint bans;
 - error paths: promises not awaited or caught, network failures that can throw into hooks;
 - untrusted data reaching HTML strings, hard-coded UI text, missing i18n keys, unprefixed CSS.
+
+For a change meant to keep behaviour the same (refactor, lint fixes), compare each hunk with the old code: evaluation order, truthiness, defaults, promise handling, removed guards. Report only real differences, with the input that triggers them.
+
+Type-only casts and annotations (JSDoc `any`, `as never`) that work around fvtt-types are not findings unless they hide a runtime mistake or lack the reason comment the rules require.
 
 Only report what you can point at in the diff. If you rely on an API fact that `reference.md` does not cover, say it is unverified and name the docs page to check (foundryvtt.com/api/v14/); never guess a signature, hook name or flag path.
 
