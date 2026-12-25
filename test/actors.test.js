@@ -12,9 +12,7 @@ const saved = {
     game: globalThis.game,
     foundry: globalThis.foundry,
     CONFIG: globalThis.CONFIG,
-    Storage: globalThis.Storage,
     localStorage: globalThis.localStorage,
-    sessionStorage: globalThis.sessionStorage,
 };
 let calls;
 let actors;
@@ -23,7 +21,7 @@ let ddbModule;
 let importResult;
 let notifierError;
 let bridgeUserSetting;
-let FakeStorage;
+let storage;
 
 class Document {}
 class DataModel {
@@ -133,30 +131,13 @@ beforeEach(() => {
     importResult = true;
     notifierError = null;
     bridgeUserSetting = 'dnd-sync';
-    // A Storage class of its own per test, as the browser's: one prototype shared by both storages.
-    FakeStorage = class {
-        constructor(entries) {
-            this.data = new Map(entries);
-        }
+    // ddb-importer's per-actor cookie lives in localStorage as `ddb-cobalt-cookie-<actor id>`.
+    storage = new Map([['other-key', 'kept']]);
+    globalThis.localStorage = {
+        getItem: (key) => (storage.has(key) ? storage.get(key) : null),
+        setItem: (key) => calls.push(['storage.set', key]),
+        removeItem: (key) => calls.push(['storage.remove', key]),
     };
-    FakeStorage.prototype.getItem = function getItem(key) {
-        return this.data.has(key) ? this.data.get(key) : null;
-    };
-    FakeStorage.prototype.setItem = function setItem(key, value) {
-        calls.push(['storage.set', key]);
-        this.data.set(key, String(value));
-    };
-    FakeStorage.prototype.removeItem = function removeItem(key) {
-        calls.push(['storage.remove', key]);
-        this.data.delete(key);
-    };
-    globalThis.Storage = FakeStorage;
-    globalThis.localStorage = new FakeStorage([
-        ['ddb-cobalt-cookie-a1', 'stale-actor-cookie'],
-        ['ddb-cobalt-cookie', 'stale-local-cookie'],
-        ['other-key', 'kept'],
-    ]);
-    globalThis.sessionStorage = new FakeStorage([['ddb-cobalt-cookie-a1', 'session-value']]);
     const api = {
         importCharacterById: async (id, notifier, folderId) => {
             calls.push(['importById', id, folderId]);
@@ -322,39 +303,18 @@ test('configure refuses a non-http proxy address without echoing the cookie', as
     );
 });
 
-test("configure hides ddb-importer's cookies kept in this browser's localStorage, without writing it", async () => {
-    // ddb-importer reads a per-actor cookie (`ddb-cobalt-cookie-<actor id>`) before its settings.
-    const storageGet = FakeStorage.prototype.getItem;
-    await configure();
-    assert.equal(localStorage.getItem('ddb-cobalt-cookie-a1'), null);
-    assert.equal(localStorage.getItem('ddb-cobalt-cookie'), null);
-    assert.equal(localStorage.getItem('other-key'), 'kept');
-    assert.equal(sessionStorage.getItem('ddb-cobalt-cookie-a1'), 'session-value');
-    assert.equal(storageGet.call(localStorage, 'ddb-cobalt-cookie-a1'), 'stale-actor-cookie');
-    assert.deepEqual(calls, []);
-});
-
-test('localStorage cookies are hidden only from the bridge user who ran configure', async () => {
-    globalThis.game.user = { id: 'u-dm', isGM: true };
-    await configure();
-    assert.equal(localStorage.getItem('ddb-cobalt-cookie-a1'), 'stale-actor-cookie');
-});
-
 // ---- ddb.unconfigure -----------------------------------------------------------------------
 
-test('unconfigure puts the settings and localStorage back as they were, without a reload', async () => {
+test('unconfigure puts the settings back as they were, without a reload', async () => {
     const settingsGet = globalThis.game.settings.get;
-    const storageGet = FakeStorage.prototype.getItem;
     await configure();
     const result = await op('ddb.unconfigure', {});
     assert.deepEqual([result.ok, result.data], [true, { ok: true }]);
     assert.equal(globalThis.game.settings.get, settingsGet);
-    assert.equal(FakeStorage.prototype.getItem, storageGet);
     assert.equal(
         globalThis.game.settings.get('ddb-importer', 'cobalt-cookie'),
         'stored:ddb-importer/cobalt-cookie',
     );
-    assert.equal(localStorage.getItem('ddb-cobalt-cookie-a1'), 'stale-actor-cookie');
     assert.equal((await op('actor.import', importArgs())).error, 'ddb not configured');
     assert.deepEqual(calls, []);
 });
@@ -370,7 +330,6 @@ test('configure works again after unconfigure', async () => {
     await op('ddb.unconfigure', {});
     await op('ddb.configure', { cookie: 'fresh', proxyUrl: PROXY });
     assert.equal(globalThis.game.settings.get('ddb-importer', 'cobalt-cookie'), 'fresh');
-    assert.equal(localStorage.getItem('ddb-cobalt-cookie-a1'), null);
     assert.equal((await op('actor.import', importArgs())).ok, true);
 });
 
@@ -587,17 +546,26 @@ test('import takes ownership levels 0 to 3 only, -1 (inherit) included in the re
     assert.deepEqual(calls, []);
 });
 
-test('import refuses ownership naming a user the world does not have', async () => {
+test('import drops ownership keys of users the world lacks and names them in the answer', async () => {
     await configure();
     const result = await op(
         'actor.import',
-        importArgs({ ownership: { default: 0, u1: 3, ghost: 2 } }),
+        importArgs({ ownership: { default: 0, u1: 3, ghost: 2, other: 1 } }),
     );
-    assert.deepEqual(
-        [result.ok, result.error],
-        [false, "ownership names a user this world doesn't have: ghost"],
-    );
-    assert.deepEqual(calls, []);
+    assert.equal(result.ok, true, result.error);
+    assert.deepEqual(calls.at(-1), [
+        'update',
+        'Actor.fresh',
+        { ownership: { default: 0, u1: 3 } },
+        { dndOp: 'op1', recursive: false },
+    ]);
+    assert.deepEqual(result.data.ignoredOwnership, ['ghost', 'other']);
+});
+
+test('an import whose ownership names only known users answers no ignoredOwnership', async () => {
+    await configure();
+    const result = await op('actor.import', importArgs());
+    assert.equal('ignoredOwnership' in result.data, false);
 });
 
 test('import accepts every level from 0 to 3 for known users', async () => {
@@ -669,6 +637,39 @@ test('import errors never carry the cookie', async () => {
     };
     const rethrown = await op('actor.import', importArgs({ actorUuid: 'Actor.a1' }));
     assert.equal(rethrown.error, 'ddb-importer import failed: reimport failed for [cookie]');
+});
+
+test("a re-import refuses while this browser keeps ddb-importer's own cookie for the actor", async () => {
+    new FakeActor('a1');
+    storage.set('ddb-cobalt-cookie-a1', 'a-cookie-of-its-own');
+    await configure();
+    const result = await op('actor.import', importArgs({ actorUuid: 'Actor.a1' }));
+    assert.deepEqual(
+        [result.ok, result.error],
+        [
+            false,
+            "this browser keeps ddb-importer's own D&D Beyond cookie for Actor.a1 (localStorage ddb-cobalt-cookie-<actor id>); clear that actor's cookie in ddb-importer's Character Manager",
+        ],
+    );
+    assert.equal(result.error.includes('a-cookie-of-its-own'), false);
+    assert.deepEqual(withoutConfigure(calls), []);
+});
+
+test("another actor's stored cookie doesn't stop a re-import", async () => {
+    new FakeActor('a1');
+    storage.set('ddb-cobalt-cookie-zz', 'x');
+    await configure();
+    assert.equal((await op('actor.import', importArgs({ actorUuid: 'Actor.a1' }))).ok, true);
+});
+
+test('an import redacts a new cookie configured while it runs, and the one it started with', async () => {
+    await configure();
+    ddbModule.api.importCharacterById = async () => {
+        await op('ddb.configure', { cookie: 'newer-cobalt-value', proxyUrl: PROXY }, 'cfg2');
+        throw new Error(`failed for newer-cobalt-value and ${COOKIE}`);
+    };
+    const result = await op('actor.import', importArgs());
+    assert.equal(result.error, 'ddb-importer import failed: failed for [cookie] and [cookie]');
 });
 
 test('an import still redacts the cookie when the settings are dropped while it runs', async () => {
@@ -1005,13 +1006,13 @@ test('patch clamps to a maximum left as a number in a string', async () => {
 });
 
 test('patch leaves uses alone when their maximum is a formula dnd5e could not work out', async () => {
-    // dnd5e's prepared data replaces every formula it can evaluate with its total; one left as a
-    // string (dice, a missing reference) has no maximum to cap the count at.
+    // dnd5e's prepared data replaces every formula it can evaluate with its total (a missing
+    // reference becomes 0); one with dice stays a string and has no maximum to cap the count at.
     const actor = new FakeActor('a1');
     usesItem(actor, 'i1', 900, { uses: { spent: 0, max: '1d4 + @prof' } });
     usesItem(actor, 'i2', 901, {
         uses: { spent: 0, max: '' },
-        activities: { cast: { spent: 0, max: '@missing' } },
+        activities: { cast: { spent: 0, max: '2d4 + 1' } },
     });
     usesItem(actor, 'i3', 902, {
         uses: { spent: 0, max: '1d4' },
@@ -1022,6 +1023,17 @@ test('patch leaves uses alone when their maximum is a formula dnd5e could not wo
         state: { uses: { 900: 1, 901: 1, 902: 1 } },
     });
     assert.deepEqual(usesWrites(), []);
+});
+
+test('items sharing a D&D Beyond id take their own uses only, never an activity', async () => {
+    const actor = new FakeActor('a1');
+    usesItem(actor, 'i1', 900, { uses: { spent: 0, max: 4 } });
+    usesItem(actor, 'i2', 900, {
+        uses: { spent: 0, max: '' },
+        activities: { cast: { spent: 0, max: 2 } },
+    });
+    await op('actor.patch', { actorUuid: 'Actor.a1', state: { uses: { 900: 3 } } });
+    assert.deepEqual(usesWrites(), [{ _id: 'i1', 'system.uses.spent': 3 }]);
 });
 
 test('patch writes nothing for an item with no uses at all', async () => {
