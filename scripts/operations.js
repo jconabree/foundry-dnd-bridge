@@ -1,7 +1,6 @@
 import logger from './logger.js';
 import { worldId } from './constants.js';
 import { documentTypesOf, firstDisallowed } from './allow-list.js';
-
 import { OpError, isObject, isString, requireArgs } from './args.js';
 import { ACTOR_OPS } from './actors.js';
 

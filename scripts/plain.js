@@ -16,7 +16,8 @@ function getterNames(value) {
         proto && !stops.has(proto);
         proto = Object.getPrototypeOf(proto)
     ) {
-        for (const [name, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(proto))) {
+        const descriptors = Object.entries(Object.getOwnPropertyDescriptors(proto));
+        for (const [name, descriptor] of descriptors) {
             if (descriptor.get) names.push(name);
         }
     }
@@ -56,23 +57,28 @@ function walkContainer(value, depth, ancestors, omit) {
     }
     if (value instanceof Map) {
         const out = {};
+        // eslint-disable-next-line unicorn/prefer-direct-iteration -- Foundry's Collection (a Map) iterates its values, not entries
         for (const [key, entry] of value.entries()) {
             const plain = walk(entry, depth + 1, ancestors);
             if (plain !== SKIP) out[String(key)] = plain;
         }
         return out;
     }
-    if (value instanceof Date) return value.toISOString();
-    return walkObject(value, depth, ancestors, omit);
+    return value instanceof Date ? value.toISOString() : walkObject(value, depth, ancestors, omit);
 }
 
 function walk(value, depth, ancestors, omit = new Set()) {
     if (value === null) return null;
     if (typeof value === 'string' || typeof value === 'boolean') return value;
     if (typeof value === 'number') return Number.isFinite(value) ? value : null;
-    if (typeof value !== 'object') return SKIP;
-    if (depth >= MAX_DEPTH || ancestors.has(value) || isDocument(value)) return SKIP;
-    if (typeof readKey(value, 'then') === 'function') return SKIP;
+    if (
+        typeof value !== 'object' ||
+        depth >= MAX_DEPTH ||
+        ancestors.has(value) ||
+        isDocument(value) ||
+        typeof readKey(value, 'then') === 'function'
+    )
+        return SKIP;
     ancestors.add(value);
     try {
         return walkContainer(value, depth, ancestors, omit);

@@ -12,6 +12,7 @@ const saved = {
     game: globalThis.game,
     foundry: globalThis.foundry,
     CONFIG: globalThis.CONFIG,
+    // eslint-disable-next-line unicorn/no-unnecessary-global-this, n/no-unsupported-features/node-builtins -- saves whatever localStorage the runtime has (Node 24 has none, and a bare read throws) so afterEach can put it back after the fake
     localStorage: globalThis.localStorage,
 };
 let calls;
@@ -133,6 +134,7 @@ beforeEach(() => {
     bridgeUserSetting = 'dnd-sync';
     // ddb-importer's per-actor cookie lives in localStorage as `ddb-cobalt-cookie-<actor id>`.
     storage = new Map([['other-key', 'kept']]);
+    // eslint-disable-next-line n/no-unsupported-features/node-builtins -- installs a fake browser localStorage; Node's own is never used
     globalThis.localStorage = {
         getItem: (key) => (storage.has(key) ? storage.get(key) : null),
         setItem: (key) => calls.push(['storage.set', key]),
@@ -222,7 +224,7 @@ test('toPlain keeps getter-derived values and skips functions, documents and the
         owner: new Document(),
         missing: undefined,
         _private: 1,
-        notANumber: Number.NaN,
+        notANumber: NaN,
     });
     assert.deepEqual(plain, { ability: { value: 15, mod: 2 }, notANumber: null });
 });
@@ -263,7 +265,8 @@ test('configure overrides ddb-importer settings in memory, never saves or logs t
         logger[level] = (...args) => logged.push(args);
     }
     try {
-        assert.deepEqual((await configure()).data, { ok: true });
+        const configured = await configure();
+        assert.deepEqual(configured.data, { ok: true });
         await configure();
     } finally {
         Object.assign(logger, spies);
@@ -316,12 +319,13 @@ const configureRelay = (corsUrl) =>
 /** The URL ddb-importer 7.4.3 fetches an image from (`FileHelper.uploadRemoteImage`). */
 function importerImageUrl(url) {
     const [endpoint, encode, strip, prefix] = corsSettings();
-    const path = strip ? url.replace(/^https:\/\//, prefix) : `${prefix}${url}`;
+    const path = strip ? url.replace(/^https:\/\//, () => prefix) : `${prefix}${url}`;
     return endpoint + (encode ? encodeURIComponent(path) : path);
 }
 
 test('configure with corsUrl points ddb-importer image downloads at the relay, in memory', async () => {
-    assert.deepEqual((await configureRelay(RELAY)).data, { ok: true });
+    const configured = await configureRelay(RELAY);
+    assert.deepEqual(configured.data, { ok: true });
     assert.deepEqual(corsSettings(), [RELAY, false, true, 'ddb/']);
     assert.equal(
         importerImageUrl('https://media.dndbeyond.com/a/b.png'),
@@ -397,13 +401,15 @@ test('unconfigure puts the settings back as they were, without a reload', async 
         globalThis.game.settings.get('ddb-importer', 'cobalt-cookie'),
         'stored:ddb-importer/cobalt-cookie',
     );
-    assert.equal((await op('actor.import', importArgs())).error, 'ddb not configured');
+    const imported = await op('actor.import', importArgs());
+    assert.equal(imported.error, 'ddb not configured');
     assert.deepEqual(calls, []);
 });
 
 test('unconfigure before any configure answers ok and changes nothing', async () => {
     const settingsGet = globalThis.game.settings.get;
-    assert.equal((await op('ddb.unconfigure', {})).ok, true);
+    const unconfigured = await op('ddb.unconfigure', {});
+    assert.equal(unconfigured.ok, true);
     assert.equal(globalThis.game.settings.get, settingsGet);
 });
 
@@ -412,7 +418,8 @@ test('configure works again after unconfigure', async () => {
     await op('ddb.unconfigure', {});
     await op('ddb.configure', { cookie: 'fresh', proxyUrl: PROXY });
     assert.equal(globalThis.game.settings.get('ddb-importer', 'cobalt-cookie'), 'fresh');
-    assert.equal((await op('actor.import', importArgs())).ok, true);
+    const imported = await op('actor.import', importArgs());
+    assert.equal(imported.ok, true);
 });
 
 test('a wrapper added on top of ours keeps working, and ours only passes reads through', async () => {
@@ -429,7 +436,8 @@ test('a wrapper added on top of ours keeps working, and ours only passes reads t
         globalThis.game.settings.get('ddb-importer', 'cobalt-cookie'),
         'stored:ddb-importer/cobalt-cookie',
     );
-    assert.equal((await op('actor.import', importArgs())).error, 'ddb not configured');
+    const imported = await op('actor.import', importArgs());
+    assert.equal(imported.error, 'ddb not configured');
     await configure();
     assert.equal(globalThis.game.settings.get('ddb-importer', 'cobalt-cookie'), COOKIE);
 });
@@ -582,9 +590,11 @@ test('import refuses an actor linked to another D&D Beyond character', async () 
 test('import without ddb-importer errors', async () => {
     await configure();
     ddbModule.active = false;
-    assert.equal((await op('actor.import', importArgs())).error, 'ddb-importer not active');
+    const inactive = await op('actor.import', importArgs());
+    assert.equal(inactive.error, 'ddb-importer not active');
     globalThis.game.modules.delete('ddb-importer');
-    assert.equal((await op('actor.import', importArgs())).error, 'ddb-importer not active');
+    const missing = await op('actor.import', importArgs());
+    assert.equal(missing.error, 'ddb-importer not active');
     assert.deepEqual(calls, []);
 });
 
@@ -741,7 +751,8 @@ test("another actor's stored cookie doesn't stop a re-import", async () => {
     new FakeActor('a1');
     storage.set('ddb-cobalt-cookie-zz', 'x');
     await configure();
-    assert.equal((await op('actor.import', importArgs({ actorUuid: 'Actor.a1' }))).ok, true);
+    const imported = await op('actor.import', importArgs({ actorUuid: 'Actor.a1' }));
+    assert.equal(imported.ok, true);
 });
 
 test('an import redacts a new cookie configured while it runs, and the one it started with', async () => {
@@ -781,20 +792,25 @@ test('a GM client that is not the bridge user refuses configure, import and patc
         globalThis.game.settings.get('ddb-importer', 'cobalt-cookie'),
         'stored:ddb-importer/cobalt-cookie',
     );
-    assert.equal((await op('actor.read', { actorUuid: 'Actor.a1' })).ok, true);
+    const readResult = await op('actor.read', { actorUuid: 'Actor.a1' });
+    assert.equal(readResult.ok, true);
     assert.deepEqual(calls, []);
 });
 
 test('without a bridge user set, configure is refused', async () => {
     bridgeUserSetting = '';
-    assert.equal((await configure()).error, 'actor ops need the bridge user');
+    const configured = await configure();
+    assert.equal(configured.error, 'actor ops need the bridge user');
 });
 
 test('the bridge user may configure, import and patch', async () => {
     sheetActor();
-    assert.equal((await configure()).ok, true);
-    assert.equal((await op('actor.import', importArgs({ actorUuid: 'Actor.a1' }))).ok, true);
-    assert.equal((await op('actor.patch', { actorUuid: 'Actor.a1', state: STATE })).ok, true);
+    const configured = await configure();
+    assert.equal(configured.ok, true);
+    const imported = await op('actor.import', importArgs({ actorUuid: 'Actor.a1' }));
+    assert.equal(imported.ok, true);
+    const patched = await op('actor.patch', { actorUuid: 'Actor.a1', state: STATE });
+    assert.equal(patched.ok, true);
 });
 
 // ---- actor.read ----------------------------------------------------------------------------
@@ -870,27 +886,18 @@ test('read returns the prepared actor with items, labels, ddbimporter flags and 
     const result = await op('actor.read', { actorUuid: 'Actor.a1' });
     assert.equal(result.ok, true, result.error);
     const payload = result.data;
-    assert.deepEqual(Object.keys(payload).sort(), [
-        'items',
-        'name',
-        'ownership',
-        'system',
-        'type',
-        'uuid',
-    ]);
+    assert.deepEqual(
+        Object.keys(payload).toSorted((a, b) => a.localeCompare(b)),
+        ['items', 'name', 'ownership', 'system', 'type', 'uuid'],
+    );
     assert.deepEqual(payload.system.abilities.str, { value: 14, mod: 2 });
     assert.equal(payload.system.attributes.ac.value, 15);
     assert.equal('parent' in payload.system, false);
     const [sword, wizard] = payload.items;
-    assert.deepEqual(Object.keys(sword).sort(), [
-        'activities',
-        'flags',
-        'id',
-        'labels',
-        'name',
-        'system',
-        'type',
-    ]);
+    assert.deepEqual(
+        Object.keys(sword).toSorted((a, b) => a.localeCompare(b)),
+        ['activities', 'flags', 'id', 'labels', 'name', 'system', 'type'],
+    );
     assert.deepEqual(sword.flags, { ddbimporter: { id: 900, dndbeyond: {} } });
     assert.deepEqual(sword.labels, { attacks: [{ toHit: '+5' }] });
     assert.equal('activities' in sword.system, false);
@@ -932,11 +939,10 @@ test('read returns the prepared actor with items, labels, ddbimporter flags and 
 
 test('read refuses an npc and reports a missing actor', async () => {
     new FakeActor('n1', { type: 'npc' });
-    assert.equal(
-        (await op('actor.read', { actorUuid: 'Actor.n1' })).error,
-        'not a character: Actor.n1',
-    );
-    assert.equal((await op('actor.read', { actorUuid: 'Actor.zz' })).error, 'not found: Actor.zz');
+    const npc = await op('actor.read', { actorUuid: 'Actor.n1' });
+    assert.equal(npc.error, 'not a character: Actor.n1');
+    const missing = await op('actor.read', { actorUuid: 'Actor.zz' });
+    assert.equal(missing.error, 'not found: Actor.zz');
 });
 
 // ---- actor.patch ---------------------------------------------------------------------------
@@ -949,7 +955,7 @@ const STATE = {
     exhaustion: 2,
     conditions: ['poisoned', 'exhaustion', 'not-a-condition'],
     slots_used: { 1: 1, 2: 5, pact: 1, 9: 1 },
-    uses: { 900: 5, 12345: 1 },
+    uses: { 900: 5, 12_345: 1 },
 };
 
 test('patch writes only state fields', async () => {
@@ -1016,6 +1022,10 @@ test('patch refuses a malformed state and writes nothing', async () => {
 
 /** An item linked to D&D Beyond component `ddbId`, with item uses and activities as given. */
 function usesItem(actor, id, ddbId, { uses, activities = {} }) {
+    const activityEntries = Object.entries(activities).map(([actId, actUses]) => [
+        actId,
+        { id: actId, type: 'utility', uses: actUses },
+    ]);
     actor.items.set(
         id,
         new FakeItem(id, {
@@ -1024,19 +1034,14 @@ function usesItem(actor, id, ddbId, { uses, activities = {} }) {
             flags: { ddbimporter: { id: ddbId } },
             system: {
                 uses,
-                activities: new FakeCollection(
-                    Object.entries(activities).map(([actId, actUses]) => [
-                        actId,
-                        { id: actId, type: 'utility', uses: actUses },
-                    ]),
-                ),
+                activities: new FakeCollection(activityEntries),
             },
         }),
     );
 }
 
 const usesWrites = () =>
-    calls.filter(([name]) => name === 'updateEmbedded').flatMap(([, , , updates]) => updates);
+    calls.filter(([name]) => name === 'updateEmbedded').flatMap((call) => call[3]);
 
 test("patch writes an item's uses through its one activity that has uses of its own", async () => {
     const actor = new FakeActor('a1');
@@ -1128,10 +1133,9 @@ test('patch writes nothing for an item with no uses at all', async () => {
 
 test('patch refuses an npc or a compendium uuid', async () => {
     new FakeActor('n1', { type: 'npc' });
-    assert.equal((await op('actor.patch', { actorUuid: 'Actor.n1', state: {} })).ok, false);
-    assert.equal(
-        (await op('actor.patch', { actorUuid: 'Compendium.x.y.Actor.a1', state: {} })).ok,
-        false,
-    );
+    const npc = await op('actor.patch', { actorUuid: 'Actor.n1', state: {} });
+    assert.equal(npc.ok, false);
+    const compendium = await op('actor.patch', { actorUuid: 'Compendium.x.y.Actor.a1', state: {} });
+    assert.equal(compendium.ok, false);
     assert.deepEqual(calls, []);
 });

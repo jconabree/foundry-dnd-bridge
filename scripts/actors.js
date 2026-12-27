@@ -21,7 +21,8 @@ function requireBridgeUser() {
 
 // ---- ddb-importer settings, overridden in this client's memory only --------------------------
 
-let ddbOverrides = null;
+/** ddb-importer setting key → the value `configureDdb` answers it with; empty when not configured. */
+const ddbOverrides = new Map();
 /** Each patched object → `{name, original, wrapper, own}`: what to put back, and whether it was own. */
 const patches = new WeakMap();
 
@@ -36,7 +37,7 @@ function patch(target, name, makeWrapper) {
 
 /**
  * Takes a patch out when it is still the outermost one. A wrapper someone put on top of ours
- * stays, and ours stays under it, passing every read through while `ddbOverrides` is null.
+ * stays, and ours stays under it, passing every read through while `ddbOverrides` is empty.
  */
 function unpatch(target) {
     const entry = target && patches.get(target);
@@ -79,23 +80,25 @@ const corsOverrides = (corsUrl) => [
  * proxy address and, optionally, the image relay address.
  */
 export function configureDdb({ cookie, proxyUrl, corsUrl }) {
-    ddbOverrides = new Map([
+    const overrides = [
         ['cobalt-cookie', cookie],
         ['cobalt-cookie-local', false],
         ['custom-proxy', true],
         ['api-endpoint', proxyUrl],
         ['beta-key', ''],
         ...(corsUrl ? corsOverrides(corsUrl) : []),
-    ]);
+    ];
+    ddbOverrides.clear();
+    for (const [key, value] of overrides) ddbOverrides.set(key, value);
     patch(
         game.settings,
         'get',
         (original) =>
             function get(namespace, key, ...rest) {
-                if (namespace === DDB_IMPORTER_ID && ddbOverrides?.has(key)) {
-                    return ddbOverrides.get(key);
-                }
-                return original.call(this, namespace, key, ...rest);
+                return namespace === DDB_IMPORTER_ID && ddbOverrides.has(key)
+                    ? ddbOverrides.get(key)
+                    : // eslint-disable-next-line unicorn/no-this-outside-of-class -- the wrapper replaces a method on the game.settings instance and must pass the caller's receiver on to the original
+                      original.call(this, namespace, key, ...rest);
             },
     );
 }
@@ -105,7 +108,7 @@ export function configureDdb({ cookie, proxyUrl, corsUrl }) {
  * its own settings again without a reload.
  */
 export function unconfigureDdb() {
-    ddbOverrides = null;
+    ddbOverrides.clear();
     unpatch(read(() => game.settings));
 }
 
@@ -113,19 +116,20 @@ export function unconfigureDdb() {
 const withoutCookies = (text, cookies) =>
     cookies.reduce((out, cookie) => (cookie ? out.split(cookie).join('[cookie]') : out), text);
 
-const ddbConfigured = () => ddbOverrides !== null && patches.has(game.settings);
+const isDdbConfigured = () => ddbOverrides.size > 0 && patches.has(game.settings);
 
 function ddbApi() {
     const module = game.modules.get(DDB_IMPORTER_ID);
     if (!module?.active) throw new OpError('ddb-importer not active');
-    const { api } = module;
+    // `any`: fvtt-types doesn't know ddb-importer's `api`.
+    const { api } = /** @type {any} */ (module);
     if (
         typeof api?.importCharacterById !== 'function' ||
         typeof api.importCharacter !== 'function'
     ) {
         throw new OpError('ddb-importer has no import API');
     }
-    if (!ddbConfigured()) throw new OpError('ddb not configured');
+    if (!isDdbConfigured()) throw new OpError('ddb not configured');
     return api;
 }
 
@@ -181,7 +185,7 @@ function activityList(item) {
     if (!isObject(activities)) return [];
     const list =
         typeof activities.values === 'function'
-            ? [...activities.values()]
+            ? activities.values().toArray()
             : Object.values(activities);
     return list.filter(isObject);
 }
@@ -225,7 +229,8 @@ async function characterByUuid(uuid) {
     if (types?.length !== 1 || types[0] !== 'Actor') {
         throw new OpError('only world actors are allowed');
     }
-    const actor = await foundry.utils.fromUuid(uuid);
+    // `any`: fvtt-types has no `character` Actor subtype.
+    const actor = /** @type {any} */ (await foundry.utils.fromUuid(uuid));
     if (!actor) return null;
     if (actor.documentName !== 'Actor' || actor.type !== 'character') {
         throw new OpError(`not a character: ${uuid}`);
@@ -250,7 +255,7 @@ const isOwnership = (value) =>
 
 const isFolderPath = (value) =>
     isString(value) && value.split('/').every((segment) => segment.trim().length > 0);
-const isPositiveInteger = (value) => Number.isInteger(value) && value > 0;
+const isPositiveInteger = (value) => Number.isSafeInteger(value) && value > 0;
 
 /**
  * The ownership without keys of users this world doesn't have (a stale mapping in dnd: they can't
@@ -266,15 +271,19 @@ function knownOwnership(ownership) {
 }
 
 async function ensureFolderPath(path, opId) {
-    const folderClass = CONFIG.Folder.documentClass;
+    // `any`: fvtt-types doesn't know the `dndOp` option.
+    const folderClass = /** @type {any} */ (CONFIG.Folder.documentClass);
     let parentId = null;
-    for (const name of path.split('/').map((segment) => segment.trim())) {
-        const existing = Array.from(game.folders.values()).find(
-            (folder) =>
-                folder.type === 'Actor' &&
-                folder.name === name &&
-                (folder.folder?.id ?? null) === parentId,
-        );
+    for (const segment of path.split('/')) {
+        const name = segment.trim();
+        const existing = game.folders
+            .values()
+            .find(
+                (folder) =>
+                    folder.type === 'Actor' &&
+                    folder.name === name &&
+                    (folder.folder?.id ?? null) === parentId,
+            );
         const folder =
             existing ??
             (await folderClass.create({ name, type: 'Actor', folder: parentId }, { dndOp: opId }));
@@ -287,18 +296,25 @@ async function ensureFolderPath(path, opId) {
 const linkedCharacterId = (actor) => actor.flags?.ddbimporter?.dndbeyond?.characterId;
 
 /**
+ * @returns {IteratorObject<any>} `any`: fvtt-types has no `character` Actor subtype, ddb-importer's
+ * flags or the `dndOp` option.
+ */
+const worldActors = () => game.actors.values();
+
+/**
  * The world character already linked to this D&D Beyond character, so an import whose answer dnd
  * never received (a timeout) is re-imported in place instead of duplicated. With several, the most
  * recently modified.
  * @returns {Actor | null}
  */
 function linkedActor(ddbCharacterId) {
-    const linked = Array.from(game.actors.values())
+    const linked = worldActors()
         .filter(
             (actor) =>
                 actor.type === 'character' && Number(linkedCharacterId(actor)) === ddbCharacterId,
         )
-        .sort((a, b) => (b._stats?.modifiedTime ?? 0) - (a._stats?.modifiedTime ?? 0));
+        .toArray()
+        .toSorted((a, b) => (b._stats?.modifiedTime ?? 0) - (a._stats?.modifiedTime ?? 0));
     if (linked.length > 1) {
         logger.debug(
             `${linked.length} actors are linked to D&D Beyond character ${ddbCharacterId}; re-importing the most recently modified, ${linked[0].uuid}`,
@@ -317,20 +333,20 @@ const NO_DATA =
  */
 async function runImport(call) {
     // The cookie as the import starts: an unconfigure while it runs must not stop the redaction.
-    const cookie = ddbOverrides?.get('cobalt-cookie');
+    const cookie = ddbOverrides.get('cobalt-cookie');
     const errors = [];
     const notifier = (title, { message = false, isError = false } = {}) => {
         if (isError) errors.push(String(message || title));
     };
-    let imported = false;
+    let isImported = false;
     try {
-        imported = Boolean(await call(notifier));
+        isImported = Boolean(await call(notifier));
     } catch (error) {
         errors.push(error instanceof Error ? error.message : String(error));
     }
     // and the current one: a configure while it ran may have handed ddb-importer a new cookie
-    const cookies = [cookie, ddbOverrides?.get('cobalt-cookie')];
-    return { imported, failure: withoutCookies(errors.at(-1) ?? NO_DATA, cookies) };
+    const cookies = [cookie, ddbOverrides.get('cobalt-cookie')];
+    return { imported: isImported, failure: withoutCookies(errors.at(-1) ?? NO_DATA, cookies) };
 }
 
 const importFailed = (failure) => new OpError(`ddb-importer import failed: ${failure}`);
@@ -369,9 +385,12 @@ async function importNew(api, ddbCharacterId, folderName, opId) {
     const folderId = await ensureFolderPath(folderName, opId);
     const before = new Set(game.actors.keys());
     const created = () =>
-        Array.from(game.actors.values()).filter(
-            (actor) => !before.has(actor.id) && Number(linkedCharacterId(actor)) === ddbCharacterId,
-        );
+        worldActors()
+            .filter(
+                (actor) =>
+                    !before.has(actor.id) && Number(linkedCharacterId(actor)) === ddbCharacterId,
+            )
+            .toArray();
     const { imported, failure } = await runImport((notifier) =>
         api.importCharacterById(ddbCharacterId, notifier, folderId),
     );
@@ -392,33 +411,34 @@ function checked(value, name, check) {
     return value;
 }
 
-const intIn = (min, max) => (value) => Number.isInteger(value) && value >= min && value <= max;
-const COUNT = intIn(0, Number.MAX_SAFE_INTEGER);
-const isCounts = (value) => isObject(value) && Object.values(value).every(COUNT);
+/** A whole number from 0 to `max`. */
+const upTo = (max) => (value) => Number.isSafeInteger(value) && value >= 0 && value <= max;
+const isCount = upTo(Number.MAX_SAFE_INTEGER);
+const isCounts = (value) => isObject(value) && Object.values(value).every(isCount);
 
 function slotUpdates(actor, slotsUsed, update) {
     for (const key of SLOT_KEYS) {
         if (slotsUsed[key] === undefined) continue;
         const path = key === 'pact' ? 'pact' : `spell${key}`;
         const max = read(() => actor.system.spells[path].max);
-        if (!Number.isInteger(max)) continue;
+        if (!Number.isSafeInteger(max)) continue;
         update[`system.spells.${path}.value`] = Math.max(0, max - slotsUsed[key]);
     }
 }
 
 const isBoolean = (value) => typeof value === 'boolean';
 const STATE_FIELDS = [
-    ['hp_current', 'system.attributes.hp.value', COUNT],
-    ['hp_temp', 'system.attributes.hp.temp', COUNT],
-    ['inspiration', 'system.attributes.inspiration', isBoolean],
-    ['exhaustion', 'system.attributes.exhaustion', intIn(0, 6)],
+    { key: 'hp_current', path: 'system.attributes.hp.value', check: isCount },
+    { key: 'hp_temp', path: 'system.attributes.hp.temp', check: isCount },
+    { key: 'inspiration', path: 'system.attributes.inspiration', check: isBoolean },
+    { key: 'exhaustion', path: 'system.attributes.exhaustion', check: upTo(6) },
 ];
 const DEATH_SIDES = ['success', 'failure'];
 
 /** The actor update for a dnd `schema.State`; any other key in the state is ignored. */
 function stateUpdate(actor, state) {
     const update = {};
-    for (const [key, path, check] of STATE_FIELDS) {
+    for (const { key, path, check } of STATE_FIELDS) {
         const value = state[key];
         if (value !== undefined && value !== null) update[path] = checked(value, key, check);
     }
@@ -429,7 +449,7 @@ function stateUpdate(actor, state) {
             update[`system.attributes.death.${side}`] = checked(
                 death[side],
                 `death_saves.${side}`,
-                intIn(0, 3),
+                upTo(3),
             );
         }
     }
@@ -452,7 +472,7 @@ const NUMERIC = /^\s*\d+(?:\.\d+)?\s*$/;
 function maxOf(uses) {
     if (!isObject(uses)) return NO_COUNTER;
     const max = read(() => uses.max);
-    if (max === undefined || max === null || max === '') return NO_COUNTER;
+    if ([undefined, null, ''].includes(max)) return NO_COUNTER;
     if (typeof max === 'number')
         return Number.isFinite(max) ? Math.max(0, Math.floor(max)) : UNKNOWN_MAX;
     if (typeof max === 'string' && NUMERIC.test(max)) return Math.floor(Number(max));
@@ -478,17 +498,22 @@ function usesTarget(item, { shared }) {
         .filter(({ max }) => max !== NO_COUNTER);
     if (counters.length !== 1) return null;
     const [{ id, max }] = counters;
-    if (max === UNKNOWN_MAX || !isString(id)) return null;
-    return { path: `system.activities.${id}.uses.spent`, max };
+    // max is a number or UNKNOWN_MAX here: NO_COUNTER was filtered out
+    return typeof max === 'number' && isString(id)
+        ? { path: `system.activities.${id}.uses.spent`, max }
+        : null;
 }
 
 function usesUpdates(actor, uses) {
     if (uses === undefined) return [];
     checked(uses, 'uses', isCounts);
-    const linked = Array.from(actor.items.values()).filter((item) => {
-        const id = item.flags?.ddbimporter?.id;
-        return id !== undefined && id !== null && Object.hasOwn(uses, String(id));
-    });
+    const linked = actor.items
+        .values()
+        .filter((item) => {
+            const id = item.flags?.ddbimporter?.id;
+            return id !== undefined && id !== null && Object.hasOwn(uses, String(id));
+        })
+        .toArray();
     const count = new Map();
     for (const item of linked) {
         const id = String(item.flags.ddbimporter.id);
@@ -543,7 +568,7 @@ export const ACTOR_OPS = {
         const known = knownOwnership(ownership);
         await actor.update({ ownership: known.ownership }, { dndOp: opId, recursive: false });
         const payload = actorPayload(game.actors.get(actor.id) ?? actor);
-        return known.ignored.length ? { ...payload, ignoredOwnership: known.ignored } : payload;
+        return known.ignored.length > 0 ? { ...payload, ignoredOwnership: known.ignored } : payload;
     },
 
     async 'actor.read'(args) {
@@ -558,13 +583,13 @@ export const ACTOR_OPS = {
         const update = stateUpdate(actor, state);
         const items = usesUpdates(actor, state.uses);
         const toggles = conditionToggles(actor, state.conditions);
-        if (Object.keys(update).length) await actor.update(update, { dndOp: opId });
-        if (items.length) await actor.updateEmbeddedDocuments('Item', items, { dndOp: opId });
+        if (Object.keys(update).length > 0) await actor.update(update, { dndOp: opId });
+        if (items.length > 0) await actor.updateEmbeddedDocuments('Item', items, { dndOp: opId });
         for (const [id, active] of toggles) await actor.toggleStatusEffect(id, { active });
         return { ok: true };
     },
 
-    async 'ddb.configure'(args) {
+    'ddb.configure'(args) {
         const { cookie, proxyUrl, corsUrl } = requireArgs(args, {
             cookie: isString,
             proxyUrl: isHttpUrl,
@@ -575,7 +600,7 @@ export const ACTOR_OPS = {
         return { ok: true };
     },
 
-    async 'ddb.unconfigure'(args) {
+    'ddb.unconfigure'(args) {
         requireArgs(args, {});
         requireBridgeUser();
         unconfigureDdb();
