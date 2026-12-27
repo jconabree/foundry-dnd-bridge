@@ -3,6 +3,10 @@ export class OpError extends Error {}
 
 export const isObject = (value) =>
     value !== null && typeof value === 'object' && !Array.isArray(value);
+/**
+ * @param {unknown} value
+ * @returns {value is string}
+ */
 export const isString = (value) => typeof value === 'string' && value.length > 0;
 
 /**
