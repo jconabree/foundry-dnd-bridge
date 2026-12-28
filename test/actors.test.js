@@ -775,6 +775,125 @@ test('an import still redacts the cookie when the settings are dropped while it 
     assert.equal(result.error, 'ddb-importer import failed: fetch failed for [cookie]');
 });
 
+// ---- one actor write at a time -------------------------------------------------------------
+
+/** A promise and the function that settles it. */
+function gate() {
+    const { promise, resolve } = Promise.withResolvers();
+    return { opened: promise, open: resolve };
+}
+
+/**
+ * Makes the first `importCharacterById` create its actor, then wait for `release` before answering
+ * `firstResult`; later calls behave as the default fake. Resolves `started` once the actor exists.
+ */
+function holdFirstImport(firstResult) {
+    const started = gate();
+    const release = gate();
+    const fallback = ddbModule.api.importCharacterById;
+    let isFirst = true;
+    ddbModule.api.importCharacterById = async (id, notifier, folderId) => {
+        if (!isFirst) return fallback(id, notifier, folderId);
+        isFirst = false;
+        calls.push(['importById', id, folderId]);
+        new FakeActor('fresh', { name: 'New Actor', folder: folderId, characterId: id });
+        started.open();
+        await release.opened;
+        return firstResult;
+    };
+    return { started: started.opened, release: release.open };
+}
+
+test('a retried import waits for the one still running, which keeps its actor', async () => {
+    await configure();
+    const held = holdFirstImport(true);
+    const first = op('actor.import', importArgs(), 'op1');
+    await held.started;
+    const retry = op('actor.import', importArgs(), 'op2');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(
+        calls.some(([name]) => name === 'import'),
+        false,
+        'the retry must not start while the first import runs',
+    );
+    held.release();
+    const [one, two] = await Promise.all([first, retry]);
+    assert.deepEqual([one.ok, two.ok], [true, true], `${one.error} ${two.error}`);
+    assert.deepEqual([one.data.uuid, two.data.uuid], ['Actor.fresh', 'Actor.fresh']);
+    assert.equal(actors.has('fresh'), true);
+    assert.deepEqual(
+        withoutConfigure(calls)
+            .filter(([name]) => name !== 'createFolder')
+            .map((call) => [call[0], call.at(-1)?.dndOp]),
+        [
+            ['importById', undefined],
+            ['update', 'op1'],
+            ['import', undefined],
+            ['update', 'op2'],
+        ],
+    );
+});
+
+test('a retry issued while a failing import runs never answers with the actor it deletes', async () => {
+    await configure();
+    const held = holdFirstImport(false);
+    const first = op('actor.import', importArgs(), 'op1');
+    await held.started;
+    const retry = op('actor.import', importArgs(), 'op2');
+    held.release();
+    const [one, two] = await Promise.all([first, retry]);
+    assert.equal(one.ok, false);
+    assert.equal(two.ok, true, two.error);
+    assert.equal(actors.has(two.data.uuid.slice('Actor.'.length)), true);
+    assert.deepEqual(
+        withoutConfigure(calls)
+            .filter(([name]) => name !== 'createFolder')
+            .map((call) => [call[0], call.at(-1)?.dndOp ?? null]),
+        [
+            ['importById', null],
+            ['delete', 'op1'],
+            ['importById', null],
+            ['update', 'op2'],
+        ],
+    );
+});
+
+test('an op that throws does not block the next actor write', async () => {
+    await configure();
+    new FakeActor('a1', { characterId: 7 });
+    ddbModule.api.importCharacterById = async () => {
+        throw new Error('ddb-importer crashed');
+    };
+    const failed = await op('actor.import', importArgs(), 'op1');
+    assert.equal(failed.ok, false);
+    const patched = await op('actor.patch', { actorUuid: 'Actor.a1', state: { hp_current: 1 } });
+    assert.deepEqual(patched.data, { ok: true });
+    const refused = await op('actor.patch', { actorUuid: 'Actor.gone', state: {} });
+    assert.equal(refused.ok, false);
+    const again = await op('actor.patch', { actorUuid: 'Actor.a1', state: { hp_current: 2 } });
+    assert.deepEqual(again.data, { ok: true });
+});
+
+test('a patch issued during an import waits for it', async () => {
+    await configure();
+    new FakeActor('a1', { characterId: 7 });
+    const held = holdFirstImport(true);
+    const importing = op('actor.import', importArgs(), 'op1');
+    await held.started;
+    const patching = op('actor.patch', { actorUuid: 'Actor.a1', state: { hp_current: 1 } }, 'op2');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(
+        calls.some(([name, uuid]) => name === 'update' && uuid === 'Actor.a1'),
+        false,
+    );
+    held.release();
+    await Promise.all([importing, patching]);
+    assert.deepEqual(
+        calls.filter(([name]) => name === 'update').map((call) => call.at(-1).dndOp),
+        ['op1', 'op2'],
+    );
+});
+
 // ---- bridge user only ----------------------------------------------------------------------
 
 test('a GM client that is not the bridge user refuses configure, import and patch', async () => {
