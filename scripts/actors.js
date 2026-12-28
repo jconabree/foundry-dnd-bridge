@@ -529,19 +529,61 @@ function usesUpdates(actor, uses) {
     return updates;
 }
 
-function conditionToggles(actor, conditions) {
-    if (conditions === undefined) return [];
-    const wanted = new Set(
-        checked(
-            conditions,
-            'conditions',
-            (v) => Array.isArray(v) && v.every((c) => typeof c === 'string'),
-        ),
+const isNames = (value) => Array.isArray(value) && value.every(isString);
+
+/** The D&D Beyond conditions a state asks for, or null when it doesn't say. */
+function wantedConditions(conditions) {
+    return conditions === undefined ? null : new Set(checked(conditions, 'conditions', isNames));
+}
+
+const namesIn = (value) => (Array.isArray(value) ? value.filter(isString) : []);
+
+/**
+ * The statuses the given status effects bring along, transitively: dnd5e's implied `statuses` (its
+ * stunned, paralyzed, petrified and unconscious effects also carry incapacitated) and `riders`
+ * (unconscious creates a separate prone effect), read from `CONFIG.statusEffects` when present.
+ */
+function broughtBy(ids) {
+    // `any`: fvtt-types doesn't know dnd5e's `riders` on a status effect.
+    const entries = new Map(
+        (CONFIG.statusEffects ?? []).map((effect) => [effect.id, /** @type {any} */ (effect)]),
     );
-    const known = new Set((CONFIG.statusEffects ?? []).map((effect) => effect.id));
-    return DDB_CONDITIONS.filter((id) => known.has(id))
-        .map((id) => [id, wanted.has(id)])
-        .filter(([id, active]) => Boolean(actor.statuses?.has(id)) !== active);
+    const brought = new Set();
+    const pending = [...ids];
+    while (pending.length > 0) {
+        const entry = entries.get(pending.pop());
+        for (const id of [...namesIn(entry?.statuses), ...namesIn(entry?.riders)]) {
+            if (brought.has(id)) continue;
+            brought.add(id);
+            pending.push(id);
+        }
+    }
+    return brought;
+}
+
+/**
+ * Makes the actor's D&D Beyond conditions the wanted ones, so that sending the same list again
+ * toggles nothing. Removals go first, conditions that bring others along before the rest, and each
+ * step reads `actor.statuses` afresh (Foundry re-prepares the actor as an effect is created or
+ * deleted), so taking stunned off can't leave a wanted incapacitated behind with it. A status a wanted
+ * condition brings along (incapacitated with stunned, prone with unconscious) is never taken off:
+ * dnd5e would only bring it back, or the next identical patch would remove it.
+ */
+async function applyConditions(actor, wanted) {
+    if (!wanted) return;
+    const statusIds = new Set((CONFIG.statusEffects ?? []).map((effect) => effect.id));
+    const known = DDB_CONDITIONS.filter((id) => statusIds.has(id));
+    const kept = new Set([...wanted, ...broughtBy(wanted)]);
+    const hasStatus = (id) => Boolean(actor.statuses?.has(id));
+    const removals = known
+        .filter((id) => !kept.has(id))
+        .toSorted((a, b) => broughtBy([b]).size - broughtBy([a]).size);
+    for (const id of removals) {
+        if (hasStatus(id)) await actor.toggleStatusEffect(id, { active: false });
+    }
+    for (const id of known) {
+        if (wanted.has(id) && !hasStatus(id)) await actor.toggleStatusEffect(id, { active: true });
+    }
 }
 
 // ---- one actor write at a time ------------------------------------------------------------------
@@ -623,12 +665,12 @@ export const ACTOR_OPS = {
             const actor = await requireCharacter(actorUuid);
             const update = stateUpdate(actor, state);
             const items = usesUpdates(actor, state.uses);
-            const toggles = conditionToggles(actor, state.conditions);
+            const conditions = wantedConditions(state.conditions);
             if (Object.keys(update).length > 0) await actor.update(update, { dndOp: opId });
             if (items.length > 0) {
                 await actor.updateEmbeddedDocuments('Item', items, { dndOp: opId });
             }
-            for (const [id, active] of toggles) await actor.toggleStatusEffect(id, { active });
+            await applyConditions(actor, conditions);
             return { ok: true };
         });
     },

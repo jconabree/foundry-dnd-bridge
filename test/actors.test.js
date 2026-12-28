@@ -1108,8 +1108,8 @@ test('patch writes only state fields', async () => {
             [{ _id: 'i1', 'system.uses.spent': 3 }],
             { dndOp: 'op1' },
         ],
-        ['toggle', 'Actor.a1', 'poisoned', { active: true }],
         ['toggle', 'Actor.a1', 'prone', { active: false }],
+        ['toggle', 'Actor.a1', 'poisoned', { active: true }],
     ]);
 });
 
@@ -1257,4 +1257,112 @@ test('patch refuses an npc or a compendium uuid', async () => {
     const compendium = await op('actor.patch', { actorUuid: 'Compendium.x.y.Actor.a1', state: {} });
     assert.equal(compendium.ok, false);
     assert.deepEqual(calls, []);
+});
+
+// ---- conditions with implied statuses and riders -------------------------------------------
+
+/** dnd5e 5.3.3's status effects (`CONFIG.DND5E.conditionTypes`): implied statuses and riders. */
+const DND5E_STATUS_EFFECTS = [
+    { id: 'incapacitated' },
+    { id: 'paralyzed', statuses: ['incapacitated'] },
+    { id: 'petrified', statuses: ['incapacitated'] },
+    { id: 'poisoned' },
+    { id: 'prone' },
+    { id: 'stunned', statuses: ['incapacitated'] },
+    { id: 'unconscious', statuses: ['incapacitated'], riders: ['prone'] },
+];
+
+/**
+ * An actor whose statuses come from its effects, toggled as Foundry 14 and dnd5e 5.3.3 do: each
+ * status effect has a static id, so turning one off deletes only its own effect (and every status
+ * it carries); turning one on creates it with its implied statuses, plus a separate effect per rider
+ * that isn't there yet (`ActiveEffect5e#createRiderConditions`).
+ */
+class EffectActor extends FakeActor {
+    constructor(ownEffects) {
+        super('e1');
+        this.effects = new Map();
+        for (const status of ownEffects) this.#create(status);
+    }
+    get statuses() {
+        const carried = this.effects
+            .values()
+            .flatMap((effect) => effect.statuses)
+            .toArray();
+        return new Set(carried);
+    }
+    set statuses(_ignored) {
+        // FakeActor's constructor sets a fixed Set; here statuses are derived from effects
+    }
+    #create(status) {
+        const entry = globalThis.CONFIG.statusEffects.find((effect) => effect.id === status);
+        this.effects.set(status, { statuses: [status, ...(entry.statuses ?? [])] });
+        const riders = entry.riders ?? [];
+        for (const rider of riders) {
+            if (!this.effects.has(rider)) this.#create(rider);
+        }
+    }
+    async toggleStatusEffect(id, options) {
+        calls.push(['toggle', this.uuid, id, options]);
+        if (!options.active) this.effects.delete(id);
+        else if (!this.effects.has(id)) this.#create(id);
+        return options.active;
+    }
+}
+
+const ownEffects = (actor) =>
+    actor.effects
+        .keys()
+        .toArray()
+        .toSorted((a, b) => a.localeCompare(b));
+const toggles = () =>
+    calls.filter(([name]) => name === 'toggle').map((call) => [call[2], call[3].active]);
+const patchConditions = async (conditions) => {
+    const result = await op('actor.patch', { actorUuid: 'Actor.e1', state: { conditions } });
+    return result.data;
+};
+
+test('stunned to only incapacitated ends incapacitated, and saying it again changes nothing', async () => {
+    globalThis.CONFIG.statusEffects = DND5E_STATUS_EFFECTS;
+    const actor = new EffectActor(['stunned']);
+    assert.deepEqual(await patchConditions(['incapacitated']), { ok: true });
+    assert.deepEqual([...actor.statuses], ['incapacitated']);
+    assert.deepEqual(toggles(), [
+        ['stunned', false],
+        ['incapacitated', true],
+    ]);
+    calls.length = 0;
+    await patchConditions(['incapacitated']);
+    assert.deepEqual(toggles(), []);
+    assert.deepEqual(ownEffects(actor), ['incapacitated']);
+});
+
+test('unconscious keeps its prone rider, and saying it again changes nothing', async () => {
+    globalThis.CONFIG.statusEffects = DND5E_STATUS_EFFECTS;
+    const actor = new EffectActor([]);
+    await patchConditions(['unconscious']);
+    assert.deepEqual(toggles(), [['unconscious', true]]);
+    assert.deepEqual(ownEffects(actor), ['prone', 'unconscious']);
+    calls.length = 0;
+    await patchConditions(['unconscious']);
+    assert.deepEqual(toggles(), []);
+    assert.deepEqual(ownEffects(actor), ['prone', 'unconscious']);
+});
+
+test('a status only implied by a wanted condition is never toggled off', async () => {
+    globalThis.CONFIG.statusEffects = DND5E_STATUS_EFFECTS;
+    const actor = new EffectActor(['paralyzed', 'poisoned']);
+    await patchConditions(['paralyzed']);
+    assert.deepEqual(toggles(), [['poisoned', false]]);
+    assert.deepEqual(ownEffects(actor), ['paralyzed']);
+});
+
+test('no conditions clears an implying condition and what it implied', async () => {
+    globalThis.CONFIG.statusEffects = DND5E_STATUS_EFFECTS;
+    const actor = new EffectActor(['unconscious']);
+    await patchConditions([]);
+    assert.deepEqual(actor.statuses.size, 0);
+    calls.length = 0;
+    await patchConditions([]);
+    assert.deepEqual(toggles(), []);
 });
