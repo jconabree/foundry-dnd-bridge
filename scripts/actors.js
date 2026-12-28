@@ -544,6 +544,41 @@ function conditionToggles(actor, conditions) {
         .filter(([id, active]) => Boolean(actor.statuses?.has(id)) !== active);
 }
 
+// ---- one actor write at a time ------------------------------------------------------------------
+
+/** `tail` settles when the last queued actor write has; it never rejects. */
+const actorWrites = { tail: Promise.resolve() };
+
+/**
+ * Runs `write` once every actor write queued before it has settled, so writes never overlap.
+ * The bridge starts each op as its frame arrives, and dnd retries an import it timed out on while
+ * that import may still be running: overlapping, the two would re-import the same actor (ddb-importer
+ * deletes and recreates its items and, on failure, restores its start-of-import snapshot), create a
+ * folder twice, or have the first one's cleanup delete the actor the retry answered with.
+ * `actor.import` and `actor.patch` go through it. `actor.read` doesn't (it writes nothing), nor do
+ * `ddb.configure` and `ddb.unconfigure`: they only swap the in-memory settings, which an import reads
+ * as it goes and redacts by both cookies (see `runImport`), and unconfigure must not wait behind an
+ * import when the bridge stops. A failed or rejected write doesn't hold up the next.
+ * @template T
+ * @param {() => Promise<T>} write The write.
+ * @returns {Promise<T>} Its outcome.
+ */
+function queueActorWrite(write) {
+    const previous = actorWrites.tail;
+    const outcome = (async () => {
+        await previous;
+        return write();
+    })();
+    actorWrites.tail = (async () => {
+        try {
+            await outcome;
+        } catch {
+            // the caller gets the failure; the next write runs anyway
+        }
+    })();
+    return outcome;
+}
+
 // ---- ops ---------------------------------------------------------------------------------------
 
 const isHttpUrl = (value) => isString(value) && /^https?:\/\/[^\s/]+/.test(value);
@@ -559,16 +594,21 @@ export const ACTOR_OPS = {
             ownership: isOwnership,
         });
         requireBridgeUser();
-        const api = ddbApi();
-        const existing =
-            (actorUuid ? await characterByUuid(actorUuid) : null) ?? linkedActor(ddbCharacterId);
-        const actor = existing
-            ? await reimport(api, existing, ddbCharacterId)
-            : await importNew(api, ddbCharacterId, folderName, opId);
-        const known = knownOwnership(ownership);
-        await actor.update({ ownership: known.ownership }, { dndOp: opId, recursive: false });
-        const payload = actorPayload(game.actors.get(actor.id) ?? actor);
-        return known.ignored.length > 0 ? { ...payload, ignoredOwnership: known.ignored } : payload;
+        return queueActorWrite(async () => {
+            const api = ddbApi();
+            const existing =
+                (actorUuid ? await characterByUuid(actorUuid) : null) ??
+                linkedActor(ddbCharacterId);
+            const actor = existing
+                ? await reimport(api, existing, ddbCharacterId)
+                : await importNew(api, ddbCharacterId, folderName, opId);
+            const known = knownOwnership(ownership);
+            await actor.update({ ownership: known.ownership }, { dndOp: opId, recursive: false });
+            const payload = actorPayload(game.actors.get(actor.id) ?? actor);
+            return known.ignored.length > 0
+                ? { ...payload, ignoredOwnership: known.ignored }
+                : payload;
+        });
     },
 
     async 'actor.read'(args) {
@@ -579,14 +619,18 @@ export const ACTOR_OPS = {
     async 'actor.patch'(args, { opId }) {
         const { actorUuid, state } = requireArgs(args, { actorUuid: isString, state: isObject });
         requireBridgeUser();
-        const actor = await requireCharacter(actorUuid);
-        const update = stateUpdate(actor, state);
-        const items = usesUpdates(actor, state.uses);
-        const toggles = conditionToggles(actor, state.conditions);
-        if (Object.keys(update).length > 0) await actor.update(update, { dndOp: opId });
-        if (items.length > 0) await actor.updateEmbeddedDocuments('Item', items, { dndOp: opId });
-        for (const [id, active] of toggles) await actor.toggleStatusEffect(id, { active });
-        return { ok: true };
+        return queueActorWrite(async () => {
+            const actor = await requireCharacter(actorUuid);
+            const update = stateUpdate(actor, state);
+            const items = usesUpdates(actor, state.uses);
+            const toggles = conditionToggles(actor, state.conditions);
+            if (Object.keys(update).length > 0) await actor.update(update, { dndOp: opId });
+            if (items.length > 0) {
+                await actor.updateEmbeddedDocuments('Item', items, { dndOp: opId });
+            }
+            for (const [id, active] of toggles) await actor.toggleStatusEffect(id, { active });
+            return { ok: true };
+        });
     },
 
     'ddb.configure'(args) {
