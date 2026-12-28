@@ -15,3 +15,4 @@
     - Uses kept on an item's only activity with uses are written too, and a maximum left as a number in a string caps the count
     - Ownership accepts only levels 0 to 3; users the world doesn't have are left out and named in the answer
     - Imports and play-state writes run one at a time, so a retried import waits for the one still running instead of racing it
+    - Conditions settle in one patch and repeating it changes nothing: a condition another wanted one brings along (incapacitated with stunned, prone with unconscious) is kept
