@@ -34,6 +34,9 @@ class FakeCollection extends Map {
     *[Symbol.iterator]() {
         yield* this.values();
     }
+    get contents() {
+        return this.values().toArray();
+    }
 }
 
 class AbilityData extends DataModel {

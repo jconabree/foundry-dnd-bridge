@@ -17,3 +17,4 @@
     - Imports and play-state writes run one at a time, so a retried import waits for the one still running instead of racing it
     - Conditions settle in one patch and repeating it changes nothing: a condition another wanted one brings along (incapacitated with stunned, prone with unconscious) is kept
     - Reading an actor no longer touches dnd5e's deprecated spell getters (`preparation`, `sourceClass`), so it logs no compatibility warnings
+    - Collections are read as arrays (`Collection#contents`) instead of with iterator helpers, so reading an actor works in older browsers too

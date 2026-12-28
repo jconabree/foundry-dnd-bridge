@@ -183,10 +183,9 @@ function activityPayload(activity) {
 function activityList(item) {
     const activities = read(() => item.system?.activities);
     if (!isObject(activities)) return [];
-    const list =
-        typeof activities.values === 'function'
-            ? activities.values().toArray()
-            : Object.values(activities);
+    const list = Array.isArray(activities.contents)
+        ? activities.contents
+        : Object.values(activities);
     return list.filter(isObject);
 }
 
@@ -287,14 +286,12 @@ async function ensureFolderPath(path, opId) {
     let parentId = null;
     for (const segment of path.split('/')) {
         const name = segment.trim();
-        const existing = game.folders
-            .values()
-            .find(
-                (folder) =>
-                    folder.type === 'Actor' &&
-                    folder.name === name &&
-                    (folder.folder?.id ?? null) === parentId,
-            );
+        const existing = game.folders.contents.find(
+            (folder) =>
+                folder.type === 'Actor' &&
+                folder.name === name &&
+                (folder.folder?.id ?? null) === parentId,
+        );
         const folder =
             existing ??
             (await folderClass.create({ name, type: 'Actor', folder: parentId }, { dndOp: opId }));
@@ -307,10 +304,12 @@ async function ensureFolderPath(path, opId) {
 const linkedCharacterId = (actor) => actor.flags?.ddbimporter?.dndbeyond?.characterId;
 
 /**
- * @returns {IteratorObject<any>} `any`: fvtt-types has no `character` Actor subtype, ddb-importer's
+ * The world's actors as an array (`Collection#contents`, not iterator helpers, which older browsers
+ * a GM may read from lack).
+ * @returns {any[]} `any`: fvtt-types has no `character` Actor subtype, ddb-importer's
  * flags or the `dndOp` option.
  */
-const worldActors = () => game.actors.values();
+const worldActors = () => game.actors.contents;
 
 /**
  * The world character already linked to this D&D Beyond character, so an import whose answer dnd
@@ -324,7 +323,6 @@ function linkedActor(ddbCharacterId) {
             (actor) =>
                 actor.type === 'character' && Number(linkedCharacterId(actor)) === ddbCharacterId,
         )
-        .toArray()
         .toSorted((a, b) => (b._stats?.modifiedTime ?? 0) - (a._stats?.modifiedTime ?? 0));
     if (linked.length > 1) {
         logger.debug(
@@ -396,12 +394,9 @@ async function importNew(api, ddbCharacterId, folderName, opId) {
     const folderId = await ensureFolderPath(folderName, opId);
     const before = new Set(game.actors.keys());
     const created = () =>
-        worldActors()
-            .filter(
-                (actor) =>
-                    !before.has(actor.id) && Number(linkedCharacterId(actor)) === ddbCharacterId,
-            )
-            .toArray();
+        worldActors().filter(
+            (actor) => !before.has(actor.id) && Number(linkedCharacterId(actor)) === ddbCharacterId,
+        );
     const { imported, failure } = await runImport((notifier) =>
         api.importCharacterById(ddbCharacterId, notifier, folderId),
     );
@@ -518,13 +513,10 @@ function usesTarget(item, { shared }) {
 function usesUpdates(actor, uses) {
     if (uses === undefined) return [];
     checked(uses, 'uses', isCounts);
-    const linked = actor.items
-        .values()
-        .filter((item) => {
-            const id = item.flags?.ddbimporter?.id;
-            return id !== undefined && id !== null && Object.hasOwn(uses, String(id));
-        })
-        .toArray();
+    const linked = actor.items.contents.filter((item) => {
+        const id = item.flags?.ddbimporter?.id;
+        return id !== undefined && id !== null && Object.hasOwn(uses, String(id));
+    });
     const count = new Map();
     for (const item of linked) {
         const id = String(item.flags.ddbimporter.id);
