@@ -1,5 +1,5 @@
 # Changelog
-- Unreleased
+- 1.0.0
   - Adopting the shared foundry-standards tooling: stricter ESLint, Stylelint, and type checking (no behavior change)
   - Adding the dnd bridge: one GM client connects the world to dnd over a WebSocket
     - dnd can read, create, update and delete journals, journal pages and folders, and upload images into the world's folder
