@@ -192,12 +192,23 @@ function activityList(item) {
 
 const activitiesOf = (item) => activityList(item).map(activityPayload);
 
+/**
+ * Getters dnd5e 5.3.3 deprecates on spell data (`SpellData#preparation` since 5.1, `#sourceClass`
+ * since 5.3, both removed in 6.0): reading one logs a compatibility warning, and dnd doesn't use them.
+ * `toPlain` walks every getter, so spells leave them out. Spells are told by the item's type, not the
+ * data model's class, whose name a bundler may change.
+ */
+const DEPRECATED_SPELL_GETTERS = ['preparation', 'sourceClass'];
+
+const systemOmit = (item) =>
+    item.type === 'spell' ? ['activities', ...DEPRECATED_SPELL_GETTERS] : ['activities'];
+
 function itemPayload(item) {
     return {
         id: item.id,
         name: item.name,
         type: item.type,
-        system: toPlain(item.system, { omit: ['activities'] }) ?? {},
+        system: toPlain(item.system, { omit: systemOmit(item) }) ?? {},
         labels: plainOf(() => item.labels) ?? {},
         flags: { ddbimporter: plainOf(() => item.flags?.ddbimporter) ?? {} },
         activities: activitiesOf(item),

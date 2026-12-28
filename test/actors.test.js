@@ -1366,3 +1366,41 @@ test('no conditions clears an implying condition and what it implied', async () 
     await patchConditions([]);
     assert.deepEqual(toggles(), []);
 });
+
+// ---- dnd5e's deprecated spell getters --------------------------------------------------------
+
+test("read skips dnd5e's deprecated spell getters, and only on spells", async () => {
+    const read = [];
+    class SpellLikeData extends DataModel {
+        constructor() {
+            super();
+            this.level = 1;
+            this.method = 'spell';
+        }
+        get preparation() {
+            read.push('preparation');
+            return { mode: 'prepared' };
+        }
+        get sourceClass() {
+            read.push('sourceClass');
+            return 'wizard';
+        }
+        get school() {
+            return 'evo';
+        }
+    }
+    const actor = new FakeActor('a1');
+    actor.items.set(
+        's1',
+        new FakeItem('s1', { name: 'Bolt', type: 'spell', system: new SpellLikeData() }),
+    );
+    actor.items.set(
+        'f1',
+        new FakeItem('f1', { name: 'Odd', type: 'feat', system: new SpellLikeData() }),
+    );
+    const result = await op('actor.read', { actorUuid: 'Actor.a1' });
+    const [spell, feat] = result.data.items;
+    assert.deepEqual(spell.system, { level: 1, method: 'spell', school: 'evo' });
+    assert.deepEqual(read, ['preparation', 'sourceClass']);
+    assert.deepEqual(feat.system.preparation, { mode: 'prepared' });
+});
